@@ -1,0 +1,21 @@
+device:
+  mac: ""
+  name: ""
+
+thresholds:
+  unlock_rssi: -60  # Closer (stronger signal)
+  lock_rssi: -80    # Further (weaker signal)
+  hysteresis: 5     # Prevent rapid lock/unlock
+
+timings:
+  scan_interval: 2s
+  lock_delay: 30s   # Grace period before locking
+  unlock_delay: 2s
+
+security:
+  require_pin: false
+  pin: ""
+  trusted_networks: []
+
+manual_override: false
+log_level: "info"

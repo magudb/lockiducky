@@ -1,0 +1,215 @@
+# golangci-lint configuration for LockiDucky
+# See https://golangci-lint.run/usage/configuration/
+
+run:
+  timeout: 5m
+  issues-exit-code: 1
+  tests: true
+  skip-dirs:
+    - vendor
+    - build
+  skip-files:
+    - ".*\\.pb\\.go$"
+    - ".*_generated\\.go$"
+
+output:
+  format: colored-line-number
+  print-issued-lines: true
+  print-linter-name: true
+  uniq-by-line: true
+  sort-results: true
+
+linters-settings:
+  errcheck:
+    # Check type assertions
+    check-type-assertions: true
+    # Check blank assignments
+    check-blank: true
+    # List of functions to exclude from checking
+    exclude-functions:
+      - (io.Closer).Close
+      - (*os.File).Close
+
+  govet:
+    enable-all: true
+    disable:
+      - fieldalignment  # Too noisy for this project
+
+  gofmt:
+    simplify: true
+
+  goimports:
+    local-prefixes: lockiducky
+
+  gocritic:
+    enabled-tags:
+      - diagnostic
+      - style
+      - performance
+      - experimental
+    disabled-checks:
+      - whyNoLint  # We use nolint comments
+      - unnamedResult  # Allow unnamed results for simple functions
+
+  staticcheck:
+    checks: ["all"]
+
+  gosec:
+    severity: medium
+    confidence: medium
+    excludes:
+      - G204  # Allow subprocess with variable command
+      - G301  # Allow file permissions (needed for config files)
+      - G302  # Allow file permissions (needed for config files)
+
+  cyclop:
+    max-complexity: 15
+    package-average: 10.0
+
+  funlen:
+    lines: 100
+    statements: 50
+
+  gocognit:
+    min-complexity: 20
+
+  nestif:
+    min-complexity: 5
+
+  lll:
+    line-length: 120
+
+  misspell:
+    locale: US
+    ignore-words:
+      - bluetooth
+      - rssi
+
+  unused:
+    check-exported: false
+
+  unparam:
+    check-exported: false
+
+  nakedret:
+    max-func-lines: 30
+
+  prealloc:
+    simple: true
+    range-loops: true
+    for-loops: false
+
+  godox:
+    keywords:
+      - NOTE
+      - OPTIMIZE
+      - HACK
+      - FIXME
+      - TODO
+      - BUG
+
+linters:
+  enable:
+    # Default linters
+    - errcheck
+    - gosimple
+    - govet
+    - ineffassign
+    - staticcheck
+    - typecheck
+    - unused
+
+    # Additional style linters
+    - gofmt
+    - goimports
+    - misspell
+    - unconvert
+    - gocyclo
+    - gocognit
+    - funlen
+    - lll
+    - nakedret
+    - nestif
+    - prealloc
+    - unparam
+
+    # Error detection
+    - gocritic
+    - godox
+    - gosec
+    - nilerr
+    - nolintlint
+    - revive
+
+    # Performance
+    - bodyclose
+    - sqlclosecheck
+
+    # Maintenance
+    - exportloopref
+    - gci
+    - whitespace
+    - wsl
+
+  disable:
+    - deadcode      # Deprecated
+    - varcheck      # Deprecated
+    - structcheck   # Deprecated
+    - scopelint     # Deprecated
+    - interfacer    # Deprecated
+    - maligned      # Deprecated
+    - golint        # Deprecated
+
+issues:
+  exclude-rules:
+    # Exclude some linters from running on tests files
+    - path: _test\.go
+      linters:
+        - gosec
+        - funlen
+        - gocognit
+        - gocyclo
+        - dupl
+        - lll
+
+    # Exclude gosec for subprocess usage in locker package (intentional)
+    - path: internal/locker/
+      linters:
+        - gosec
+      text: "G204"
+
+    # Exclude staticcheck for Bluetooth library quirks
+    - path: internal/bluetooth/
+      linters:
+        - staticcheck
+      text: "SA1019"
+
+    # Allow longer lines in CLI command definitions
+    - path: cmd/
+      linters:
+        - lll
+      text: "line is [0-9]+ characters"
+
+    # Allow complexity in main TUI app file
+    - path: internal/tui/app\.go
+      linters:
+        - gocognit
+        - gocyclo
+        - funlen
+
+    # Allow some complexity in daemon logic
+    - path: cmd/daemon\.go
+      linters:
+        - gocognit
+        - gocyclo
+        - funlen
+
+  exclude-use-default: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+  # Show only new issues
+  new: false
+
+  # Fix automatically when possible
+  fix: false
