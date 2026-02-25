@@ -3,6 +3,7 @@ package waybar
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"lockiducky/internal/bluetooth"
 	"lockiducky/internal/config"
@@ -19,11 +20,9 @@ type WaybarOutput struct {
 }
 
 type WidgetState struct {
-	Config      *config.Config
-	Scanner     *bluetooth.Scanner
-	Locker      *locker.SystemLocker
-	IsConnected bool
-	Device      *bluetooth.Device
+	Config *config.Config
+	Locker *locker.SystemLocker
+	Device *bluetooth.Device
 }
 
 func GenerateWaybarOutput(state *WidgetState) (string, error) {
@@ -40,66 +39,63 @@ func GenerateWaybarOutput(state *WidgetState) (string, error) {
 		}
 	}
 
-	// Get device status
-	var device *bluetooth.Device
-	if state.Scanner != nil {
-		device = state.Scanner.GetTargetDevice()
-	}
-
 	// Determine status
 	if state.Config == nil || state.Config.Device.MAC == "" {
 		// Not configured
-		output.Text = "🔧"
+		output.Text = "LockiDucky: N/A"
 		output.Alt = "not_configured"
 		output.Tooltip = "LockiDucky: Not configured"
 		output.Class = "warning"
 		output.Percentage = 0
-	} else if device == nil || device.IsStale(30) {
-		// Device not found
-		output.Text = "📱❌"
-		output.Alt = "device_not_found"
-		output.Tooltip = "LockiDucky: Device not found"
-		output.Class = "error"
+	} else if state.Device == nil || !state.Device.Present {
+		// Device not found / away
+		lockIcon := "Unlocked"
+		if isLocked {
+			lockIcon = "Locked"
+		}
+		output.Text = fmt.Sprintf("%s | Away", lockIcon)
+		output.Alt = "device_away"
+		tooltip := "LockiDucky: Device away"
+		if state.Device != nil {
+			tooltip = fmt.Sprintf("LockiDucky: Device away\nDevice: %s\nFailures: %d",
+				state.Device.Name, state.Device.ConsecutiveFailures)
+		}
+		output.Tooltip = tooltip
+		output.Class = "critical"
 		output.Percentage = 0
 	} else {
-		// Device found, show status
-		rssiIcon := getRSSIIcon(device.RSSI)
-		lockIcon := "🔓"
+		// Device present
+		lockIcon := "Unlocked"
 		if isLocked {
-			lockIcon = "🔒"
+			lockIcon = "Locked"
 		}
+
+		latencyStr := state.Device.LastLatency.Round(time.Millisecond).String()
 
 		if state.Config.ManualOverride {
-			output.Text = fmt.Sprintf("✋%s%s", lockIcon, rssiIcon)
+			output.Text = fmt.Sprintf("Override | %s", lockIcon)
 			output.Alt = "manual_override"
-			output.Tooltip = fmt.Sprintf("LockiDucky: Manual override active\nDevice: %s\nRSSI: %d dBm (%s)",
-				device.Name, device.RSSI, device.EstimateDistance())
+			output.Tooltip = fmt.Sprintf("LockiDucky: Manual override active\nDevice: %s\nLatency: %s",
+				state.Device.Name, latencyStr)
 			output.Class = "warning"
 		} else {
-			output.Text = fmt.Sprintf("%s%s", lockIcon, rssiIcon)
+			output.Text = fmt.Sprintf("%s | Present", lockIcon)
 			output.Alt = "active"
-			output.Tooltip = fmt.Sprintf("LockiDucky: Active\nDevice: %s\nRSSI: %d dBm (%s)\nLast seen: %s ago",
-				device.Name, device.RSSI, device.EstimateDistance(), device.TimeSinceLastSeen().String())
-
-			// Determine class based on signal strength
-			if device.RSSI >= state.Config.Thresholds.UnlockRSSI {
-				output.Class = "good"
-			} else if device.RSSI >= state.Config.Thresholds.LockRSSI {
-				output.Class = "warning"
-			} else {
-				output.Class = "critical"
-			}
+			output.Tooltip = fmt.Sprintf("LockiDucky: Active\nDevice: %s\nLatency: %s\nLast seen: %s ago",
+				state.Device.Name, latencyStr, state.Device.TimeSinceLastSeen().Round(time.Second).String())
+			output.Class = "good"
 		}
 
-		// Calculate percentage based on RSSI (for visual indicators)
-		output.Percentage = calculateRSSIPercentage(device.RSSI)
+		output.Percentage = 100
 	}
 
-	// Add custom fields for advanced styling
-	if device != nil {
-		output.Custom["rssi"] = fmt.Sprintf("%d", device.RSSI)
-		output.Custom["device_name"] = device.Name
-		output.Custom["distance"] = device.EstimateDistance()
+	// Add custom fields
+	if state.Device != nil {
+		output.Custom["device_name"] = state.Device.Name
+		output.Custom["present"] = fmt.Sprintf("%t", state.Device.Present)
+		if state.Device.Present {
+			output.Custom["latency"] = state.Device.LastLatency.Round(time.Millisecond).String()
+		}
 	}
 	if isLocked {
 		output.Custom["locked"] = "true"
@@ -115,36 +111,7 @@ func GenerateWaybarOutput(state *WidgetState) (string, error) {
 	return string(jsonOutput), nil
 }
 
-func getRSSIIcon(rssi int) string {
-	switch {
-	case rssi >= -50:
-		return "📶"
-	case rssi >= -60:
-		return "📶"
-	case rssi >= -70:
-		return "📶"
-	case rssi >= -80:
-		return "📶"
-	default:
-		return "📶"
-	}
-}
-
-func calculateRSSIPercentage(rssi int) int {
-	// Convert RSSI to percentage (rough approximation)
-	// -30 dBm = 100%, -90 dBm = 0%
-	if rssi >= -30 {
-		return 100
-	}
-	if rssi <= -90 {
-		return 0
-	}
-
-	// Linear scale between -30 and -90
-	return int((float64(rssi+90) / 60.0) * 100)
-}
-
-// Generate CSS for Waybar styling
+// GenerateWaybarCSS returns CSS for Waybar styling.
 func GenerateWaybarCSS() string {
 	return `
 /* LockiDucky Waybar Widget Styles */
@@ -192,7 +159,7 @@ func GenerateWaybarCSS() string {
 `
 }
 
-// Generate Waybar configuration snippet
+// GenerateWaybarConfig returns a Waybar configuration snippet.
 func GenerateWaybarConfig() string {
 	return `
 {
