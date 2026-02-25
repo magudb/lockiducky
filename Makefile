@@ -59,7 +59,7 @@ coverage: test
 	@echo "Generating coverage report..."
 	$(GOCMD) tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report generated: coverage.html"
-q
+
 # Install to system
 install: build
 	@echo "Installing $(BINARY_NAME) to $(INSTALL_PATH)..."
