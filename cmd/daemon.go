@@ -100,9 +100,8 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	defer ticker.Stop()
 
 	var (
-		lockTimer      *time.Timer
-		wasPresent     = false
-		manualOverride = cfg.ManualOverride
+		lockTimer  *time.Timer
+		wasPresent = false
 	)
 
 	for {
@@ -117,7 +116,11 @@ func runDaemon(cmd *cobra.Command, args []string) {
 			return
 
 		case <-ticker.C:
-			if manualOverride {
+			// Re-read override from config each cycle so `lockiducky override` takes effect
+			if liveCfg, err := config.Load(); err == nil && liveCfg.ManualOverride {
+				if verbose {
+					log.Println("Manual override active - skipping")
+				}
 				continue
 			}
 

@@ -2,6 +2,10 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+
+	"lockiducky/internal/config"
+	"lockiducky/internal/locker"
 
 	"github.com/spf13/cobra"
 )
@@ -9,23 +13,20 @@ import (
 var lockCmd = &cobra.Command{
 	Use:   "lock",
 	Short: "Manually lock the screen",
-	Long:  `Force lock the screen immediately, regardless of iPhone proximity.`,
 	Run:   manualLock,
 }
 
 var unlockCmd = &cobra.Command{
 	Use:   "unlock",
 	Short: "Manually unlock with override",
-	Long: `Manually unlock the screen and enable override mode to prevent
-automatic locking until disabled.`,
-	Run: manualUnlock,
+	Run:   manualUnlock,
 }
 
 var overrideCmd = &cobra.Command{
 	Use:   "override",
 	Short: "Toggle manual override mode",
-	Long: `Toggle manual override mode on/off. When enabled, automatic
-locking is disabled until override is turned off.`,
+	Long: `Toggle manual override on/off. When enabled, the daemon skips
+automatic locking. The daemon re-reads this setting each ping cycle.`,
 	Run: toggleOverride,
 }
 
@@ -34,33 +35,34 @@ func init() {
 	rootCmd.AddCommand(unlockCmd)
 	rootCmd.AddCommand(overrideCmd)
 
-	unlockCmd.Flags().BoolP("force", "f", false, "Force unlock without override")
-	overrideCmd.Flags().BoolP("on", "", false, "Enable override mode")
-	overrideCmd.Flags().BoolP("off", "", false, "Disable override mode")
+	overrideCmd.Flags().Bool("on", false, "Enable override mode")
+	overrideCmd.Flags().Bool("off", false, "Disable override mode")
 }
 
 func manualLock(cmd *cobra.Command, args []string) {
-	fmt.Println("🔒 Manually locking screen...")
-	// NOTE: Manual lock is not yet implemented. This would require:
-	// 1. Creating a system locker instance
-	// 2. Calling locker.Lock()
-	// 3. Handling errors appropriately
-	fmt.Println("✅ Screen locked")
+	systemLocker, err := locker.NewSystemLocker()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := systemLocker.Lock(); err != nil {
+		fmt.Fprintf(os.Stderr, "Lock failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Screen locked")
 }
 
 func manualUnlock(cmd *cobra.Command, args []string) {
-	force, _ := cmd.Flags().GetBool("force")
-
-	if force {
-		fmt.Println("🔓 Force unlocking screen...")
-		// NOTE: Screen unlock not yet implemented (requires locker.Unlock())
-	} else {
-		fmt.Println("🔓 Unlocking screen with override enabled...")
-		// NOTE: Screen unlock with override not yet implemented. Would require:
-		// 1. Unlocking via locker.Unlock() or locker.PreventLock()
-		// 2. Setting override flag in shared state/config
+	systemLocker, err := locker.NewSystemLocker()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
-	fmt.Println("✅ Screen unlocked")
+	if err := systemLocker.Unlock(); err != nil {
+		fmt.Fprintf(os.Stderr, "Unlock failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Screen unlocked")
 }
 
 func toggleOverride(cmd *cobra.Command, args []string) {
@@ -68,20 +70,32 @@ func toggleOverride(cmd *cobra.Command, args []string) {
 	off, _ := cmd.Flags().GetBool("off")
 
 	if on && off {
-		fmt.Println("❌ Cannot specify both --on and --off")
-		return
+		fmt.Fprintln(os.Stderr, "Cannot specify both --on and --off")
+		os.Exit(1)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+		os.Exit(1)
 	}
 
 	if on {
-		fmt.Println("✋ Manual override enabled - automatic locking disabled")
-		// NOTE: Override state management not yet implemented. Would require IPC with daemon
+		cfg.ManualOverride = true
 	} else if off {
-		fmt.Println("🔄 Manual override disabled - automatic locking resumed")
-		// NOTE: Override state management not yet implemented. Would require IPC with daemon
+		cfg.ManualOverride = false
 	} else {
-		// Toggle current state
-		fmt.Println("🔄 Toggling manual override...")
-		// NOTE: Override state management not yet implemented. Would require IPC with daemon
-		fmt.Println("✅ Override toggled")
+		cfg.ManualOverride = !cfg.ManualOverride
+	}
+
+	if err := cfg.Save(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
+		os.Exit(1)
+	}
+
+	if cfg.ManualOverride {
+		fmt.Println("Manual override ENABLED - automatic locking paused")
+	} else {
+		fmt.Println("Manual override DISABLED - automatic locking resumed")
 	}
 }
