@@ -1,8 +1,6 @@
 package tui
 
 import (
-	"fmt"
-
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -127,19 +125,6 @@ var (
 
 	descStyle = lipgloss.NewStyle().
 			Foreground(mutedColor)
-
-	// RSSI indicator styles
-	rssiStrongStyle = lipgloss.NewStyle().
-			Foreground(secondaryColor).
-			Bold(true)
-
-	rssiMediumStyle = lipgloss.NewStyle().
-			Foreground(warningColor).
-			Bold(true)
-
-	rssiWeakStyle = lipgloss.NewStyle().
-			Foreground(dangerColor).
-			Bold(true)
 )
 
 // Helper functions for styling
@@ -179,33 +164,4 @@ func StyleContainer(content string, focused bool) string {
 		return focusedContainerStyle.Render(content)
 	}
 	return containerStyle.Render(content)
-}
-
-func StyleRSSI(rssi int) lipgloss.Style {
-	switch {
-	case rssi >= -60:
-		return rssiStrongStyle
-	case rssi >= -80:
-		return rssiMediumStyle
-	default:
-		return rssiWeakStyle
-	}
-}
-
-func FormatRSSI(rssi int) string {
-	indicator := ""
-	switch {
-	case rssi >= -50:
-		indicator = "████"
-	case rssi >= -60:
-		indicator = "███░"
-	case rssi >= -70:
-		indicator = "██░░"
-	case rssi >= -80:
-		indicator = "█░░░"
-	default:
-		indicator = "░░░░"
-	}
-
-	return StyleRSSI(rssi).Render(indicator + " " + lipgloss.NewStyle().Render(fmt.Sprintf("%d dBm", rssi)))
 }

@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -50,18 +49,18 @@ func NewModel() (*Model, error) {
 	}
 
 	menuItems := []string{
-		"📱 Device Management",
-		"📊 View Status",
-		"🔒 Test Lock",
-		"🔓 Test Unlock",
-		"✋ Toggle Manual Override",
-		"💾 Save & Exit",
-		"❌ Exit without Saving",
+		"Device Management",
+		"View Status",
+		"Test Lock",
+		"Test Unlock",
+		"Toggle Manual Override",
+		"Save & Exit",
+		"Exit without Saving",
 	}
 
 	return &Model{
 		config:       cfg,
-		scanner:      nil, // Scanner will be created lazily when needed
+		scanner:      nil,
 		devices:      []*bluetooth.Device{},
 		selectedMenu: 0,
 		menuItems:    menuItems,
@@ -92,26 +91,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		case "enter", " ":
 			return m.handleMenuSelection()
-		case "s":
-			if menuItem(m.selectedMenu) == deviceManagement {
-				// Create scanner lazily when needed
-				if m.scanner == nil {
-					if m.config.Device.MAC == "" {
-						m.error = "No device MAC configured. Cannot scan."
-						return m, nil
-					}
-					scanner, err := bluetooth.NewScanner(m.config.Device.MAC)
-					if err != nil {
-						m.error = fmt.Sprintf("Failed to create scanner: %v", err)
-						return m, nil
-					}
-					m.scanner = scanner
-				}
-				m.scanning = true
-				m.message = "Scanning for devices..."
-				m.error = "" // Clear any previous errors
-				return m, scanDevicesCmd(m.scanner)
-			}
 		}
 
 	case tickMsg:
@@ -134,19 +113,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) handleMenuSelection() (Model, tea.Cmd) {
 	switch menuItem(m.selectedMenu) {
 	case deviceManagement:
-		m.message = "Press 's' to scan for devices, or use ↑/↓ to select a device"
+		m.message = "Device scanning removed - configure device MAC directly in config"
 	case viewStatus:
 		m.message = m.getStatusMessage()
 	case testLock:
-		m.message = "🔒 Screen lock test - Feature not implemented in demo"
+		m.message = "Screen lock test - Feature not implemented in demo"
 	case testUnlock:
-		m.message = "🔓 Screen unlock test - Feature not implemented in demo"
+		m.message = "Screen unlock test - Feature not implemented in demo"
 	case toggleOverride:
 		m.config.ManualOverride = !m.config.ManualOverride
 		if m.config.ManualOverride {
-			m.message = "✋ Manual override enabled"
+			m.message = "Manual override enabled"
 		} else {
-			m.message = "🔄 Manual override disabled"
+			m.message = "Manual override disabled"
 		}
 	case saveAndExit:
 		if err := m.config.Save(); err != nil {
@@ -169,27 +148,27 @@ func (m Model) View() string {
 	var content strings.Builder
 
 	// Header
-	title := titleStyle.Render("🦆 LockiDucky Configuration")
+	title := titleStyle.Render("LockiDucky Configuration")
 	content.WriteString(title + "\n\n")
 
 	// Current configuration status
 	if m.config.Device.MAC != "" {
-		deviceInfo := fmt.Sprintf("📱 Current Device: %s (%s)", m.config.Device.Name, m.config.Device.MAC)
+		deviceInfo := fmt.Sprintf("Current Device: %s (%s)", m.config.Device.Name, m.config.Device.MAC)
 		content.WriteString(containerStyle.Render(deviceInfo) + "\n")
 	} else {
-		content.WriteString(containerStyle.Render("⚠️  No device configured") + "\n")
+		content.WriteString(containerStyle.Render("No device configured") + "\n")
 	}
 
-	// Status info
-	statusInfo := fmt.Sprintf("Manual Override: %t | Lock RSSI: %d | Unlock RSSI: %d",
-		m.config.ManualOverride, m.config.Thresholds.LockRSSI, m.config.Thresholds.UnlockRSSI)
+	// Status info - ping settings instead of RSSI thresholds
+	statusInfo := fmt.Sprintf("Manual Override: %t | Ping Interval: %v | Failure Threshold: %d",
+		m.config.ManualOverride, m.config.Ping.Interval, m.config.Ping.FailureThreshold)
 	content.WriteString(containerStyle.Render(statusInfo) + "\n\n")
 
 	// Menu
 	content.WriteString("Main Menu:\n")
 	for i, item := range m.menuItems {
 		if i == m.selectedMenu {
-			content.WriteString(selectedListItemStyle.Render("▶ "+item) + "\n")
+			content.WriteString(selectedListItemStyle.Render("> "+item) + "\n")
 		} else {
 			content.WriteString(listItemStyle.Render("  "+item) + "\n")
 		}
@@ -197,22 +176,8 @@ func (m Model) View() string {
 
 	// Device management section
 	if menuItem(m.selectedMenu) == deviceManagement {
-		content.WriteString("\n" + subtitleStyle.Render("Available Devices:") + "\n")
-		if m.scanning {
-			content.WriteString("🔍 Scanning...\n")
-		} else if len(m.devices) == 0 {
-			content.WriteString("No devices found. Press 's' to scan.\n")
-		} else {
-			for i, device := range m.devices {
-				deviceText := fmt.Sprintf("%s - RSSI: %d dBm (%s)",
-					device.Name, device.RSSI, device.EstimateDistance())
-				if i == m.selectedDevice {
-					content.WriteString(selectedListItemStyle.Render("▶ "+deviceText) + "\n")
-				} else {
-					content.WriteString(listItemStyle.Render("  "+deviceText) + "\n")
-				}
-			}
-		}
+		content.WriteString("\n" + subtitleStyle.Render("Device Configuration:") + "\n")
+		content.WriteString("Device scanning removed. Configure device MAC directly in config file.\n")
 	}
 
 	// Messages and errors
@@ -227,9 +192,8 @@ func (m Model) View() string {
 	// Help
 	content.WriteString("\n")
 	helpText := helpStyle.Render(
-		keyStyle.Render("↑/↓") + " navigate • " +
-			keyStyle.Render("Enter") + " select • " +
-			keyStyle.Render("s") + " scan devices • " +
+		keyStyle.Render("up/down") + " navigate | " +
+			keyStyle.Render("Enter") + " select | " +
 			keyStyle.Render("q") + " quit")
 	content.WriteString(helpText)
 
@@ -238,18 +202,19 @@ func (m Model) View() string {
 
 func (m Model) getStatusMessage() string {
 	if m.config.Device.MAC == "" {
-		return "⚠️  No device configured"
+		return "No device configured"
 	}
 
-	status := fmt.Sprintf("📱 Device: %s (%s)\n", m.config.Device.Name, m.config.Device.MAC)
-	status += fmt.Sprintf("🔒 Lock RSSI: %d dBm\n", m.config.Thresholds.LockRSSI)
-	status += fmt.Sprintf("🔓 Unlock RSSI: %d dBm\n", m.config.Thresholds.UnlockRSSI)
-	status += fmt.Sprintf("⏱️  Lock Delay: %v\n", m.config.Timings.LockDelay)
+	status := fmt.Sprintf("Device: %s (%s)\n", m.config.Device.Name, m.config.Device.MAC)
+	status += fmt.Sprintf("Ping Interval: %v\n", m.config.Ping.Interval)
+	status += fmt.Sprintf("Ping Timeout: %v\n", m.config.Ping.Timeout)
+	status += fmt.Sprintf("Failure Threshold: %d\n", m.config.Ping.FailureThreshold)
+	status += fmt.Sprintf("Lock Delay: %v\n", m.config.Timings.LockDelay)
 
 	if m.config.ManualOverride {
-		status += "✋ Manual Override: ACTIVE"
+		status += "Manual Override: ACTIVE"
 	} else {
-		status += "🔄 Manual Override: Disabled"
+		status += "Manual Override: Disabled"
 	}
 
 	return status
@@ -259,22 +224,4 @@ func tickCmd() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg {
 		return tickMsg(t)
 	})
-}
-
-func scanDevicesCmd(scanner *bluetooth.Scanner) tea.Cmd {
-	return func() tea.Msg {
-		if scanner == nil {
-			return scanErrorMsg(fmt.Errorf("scanner not initialized"))
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-
-		devices, err := scanner.DiscoverDevices(ctx, 10*time.Second)
-		if err != nil {
-			return scanErrorMsg(err)
-		}
-
-		return devicesFoundMsg(devices)
-	}
 }
