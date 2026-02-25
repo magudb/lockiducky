@@ -2,14 +2,13 @@ device:
   mac: ""
   name: ""
 
-thresholds:
-  unlock_rssi: -60  # Closer (stronger signal)
-  lock_rssi: -80    # Further (weaker signal)
-  hysteresis: 5     # Prevent rapid lock/unlock
+ping:
+  interval: 5s
+  timeout: 2s
+  failure_threshold: 3
 
 timings:
-  scan_interval: 2s
-  lock_delay: 30s   # Grace period before locking
+  lock_delay: 30s
   unlock_delay: 2s
 
 security:

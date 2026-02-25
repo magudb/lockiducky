@@ -1,7 +1,7 @@
 // Package config manages LockiDucky configuration loading, validation, and defaults.
 //
 // Configuration is stored in YAML format at ~/.config/lockiducky/config.yaml
-// and includes device settings, RSSI thresholds, timing parameters, and security options.
+// and includes device settings, ping parameters, timing options, and security options.
 package config
 
 import (
@@ -18,16 +18,15 @@ type Device struct {
 	Name string `yaml:"name" json:"name"`
 }
 
-type Thresholds struct {
-	UnlockRSSI int `yaml:"unlock_rssi" json:"unlock_rssi"`
-	LockRSSI   int `yaml:"lock_rssi" json:"lock_rssi"`
-	Hysteresis int `yaml:"hysteresis" json:"hysteresis"`
+type Ping struct {
+	Interval         time.Duration `yaml:"interval" json:"interval"`
+	Timeout          time.Duration `yaml:"timeout" json:"timeout"`
+	FailureThreshold int           `yaml:"failure_threshold" json:"failure_threshold"`
 }
 
 type Timings struct {
-	ScanInterval time.Duration `yaml:"scan_interval" json:"scan_interval"`
-	LockDelay    time.Duration `yaml:"lock_delay" json:"lock_delay"`
-	UnlockDelay  time.Duration `yaml:"unlock_delay" json:"unlock_delay"`
+	LockDelay   time.Duration `yaml:"lock_delay" json:"lock_delay"`
+	UnlockDelay time.Duration `yaml:"unlock_delay" json:"unlock_delay"`
 }
 
 type Security struct {
@@ -37,12 +36,12 @@ type Security struct {
 }
 
 type Config struct {
-	Device         Device     `yaml:"device" json:"device"`
-	Thresholds     Thresholds `yaml:"thresholds" json:"thresholds"`
-	Timings        Timings    `yaml:"timings" json:"timings"`
-	Security       Security   `yaml:"security" json:"security"`
-	ManualOverride bool       `yaml:"manual_override" json:"manual_override"`
-	LogLevel       string     `yaml:"log_level" json:"log_level"`
+	Device         Device   `yaml:"device" json:"device"`
+	Ping           Ping     `yaml:"ping" json:"ping"`
+	Timings        Timings  `yaml:"timings" json:"timings"`
+	Security       Security `yaml:"security" json:"security"`
+	ManualOverride bool     `yaml:"manual_override" json:"manual_override"`
+	LogLevel       string   `yaml:"log_level" json:"log_level"`
 }
 
 var defaultConfig = Config{
@@ -50,15 +49,14 @@ var defaultConfig = Config{
 		MAC:  "",
 		Name: "",
 	},
-	Thresholds: Thresholds{
-		UnlockRSSI: -60,
-		LockRSSI:   -80,
-		Hysteresis: 5,
+	Ping: Ping{
+		Interval:         5 * time.Second,
+		Timeout:          2 * time.Second,
+		FailureThreshold: 3,
 	},
 	Timings: Timings{
-		ScanInterval: 2 * time.Second,
-		LockDelay:    30 * time.Second,
-		UnlockDelay:  2 * time.Second,
+		LockDelay:   30 * time.Second,
+		UnlockDelay: 2 * time.Second,
 	},
 	Security: Security{
 		RequirePIN:      false,
@@ -81,7 +79,7 @@ func Load() (*Config, error) {
 
 func (c *Config) Save() error {
 	viper.Set("device", c.Device)
-	viper.Set("thresholds", c.Thresholds)
+	viper.Set("ping", c.Ping)
 	viper.Set("timings", c.Timings)
 	viper.Set("security", c.Security)
 	viper.Set("manual_override", c.ManualOverride)
@@ -95,16 +93,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("device MAC address is required")
 	}
 
-	if c.Thresholds.UnlockRSSI <= c.Thresholds.LockRSSI {
-		return fmt.Errorf("unlock RSSI threshold must be greater than lock RSSI threshold")
+	if c.Ping.Interval < time.Second {
+		return fmt.Errorf("ping interval must be at least 1 second")
 	}
 
-	if c.Thresholds.Hysteresis < 0 {
-		return fmt.Errorf("hysteresis must be non-negative")
+	if c.Ping.Timeout < 100*time.Millisecond {
+		return fmt.Errorf("ping timeout must be at least 100ms")
 	}
 
-	if c.Timings.ScanInterval < time.Second {
-		return fmt.Errorf("scan interval must be at least 1 second")
+	if c.Ping.FailureThreshold < 1 {
+		return fmt.Errorf("ping failure threshold must be at least 1")
 	}
 
 	if c.Timings.LockDelay < 0 {
@@ -151,7 +149,7 @@ func CreateDefaultConfig() error {
 
 	// Set default values
 	viper.Set("device", defaultConfig.Device)
-	viper.Set("thresholds", defaultConfig.Thresholds)
+	viper.Set("ping", defaultConfig.Ping)
 	viper.Set("timings", defaultConfig.Timings)
 	viper.Set("security", defaultConfig.Security)
 	viper.Set("manual_override", defaultConfig.ManualOverride)
