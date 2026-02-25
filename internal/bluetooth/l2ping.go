@@ -125,25 +125,24 @@ func (p *L2Pinger) Ping() PingResult {
 		return PingResult{Error: fmt.Errorf("failed to send echo request: %w", err)}
 	}
 
-	// Read response
+	// Read responses, skipping L2CAP signaling packets from connection setup
+	// (e.g. Information Request/Response 0x0a/0x0b) until we get our echo response
 	buf := make([]byte, 1024)
-	n, err := unix.Read(fd, buf)
-	latency := time.Since(start)
-	if err != nil {
-		return PingResult{Error: fmt.Errorf("failed to read echo response: %w", err)}
-	}
-
-	// Verify response: must have at least the 4-byte header and opcode must be echo response
-	if n < 4 {
-		return PingResult{Error: fmt.Errorf("response too short: %d bytes", n)}
-	}
-	if buf[0] != l2capEchoRsp {
-		return PingResult{Error: fmt.Errorf("unexpected response opcode: 0x%02x", buf[0])}
-	}
-
-	return PingResult{
-		Success: true,
-		Latency: latency,
+	for {
+		n, err := unix.Read(fd, buf)
+		latency := time.Since(start)
+		if err != nil {
+			return PingResult{Error: fmt.Errorf("failed to read echo response: %w", err)}
+		}
+		if n < 1 {
+			continue
+		}
+		// Got our echo response
+		if buf[0] == l2capEchoRsp {
+			return PingResult{Success: true, Latency: latency}
+		}
+		// Skip other L2CAP signaling packets (info req/rsp, etc.)
+		// The socket timeout will break us out if echo response never arrives
 	}
 }
 
