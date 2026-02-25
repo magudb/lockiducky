@@ -39,53 +39,52 @@ func GenerateWaybarOutput(state *WidgetState) (string, error) {
 		}
 	}
 
+	// Nerd Font icons
+	// 󰌆 = lock-open-variant, 󰌾 = lock, 󰏤 = pause, 󰌿 = lock-question
+	const (
+		iconPresent  = "󰌆" // lock open - device nearby, unlocked
+		iconAway     = "󰌾" // lock - device gone
+		iconPaused   = "󰏤" // pause - override active
+		iconUnknown  = "󰌿" // lock question - not configured
+	)
+
 	// Determine status
 	if state.Config == nil || state.Config.Device.MAC == "" {
-		// Not configured
-		output.Text = "LockiDucky: N/A"
+		output.Text = iconUnknown
 		output.Alt = "not_configured"
-		output.Tooltip = "LockiDucky: Not configured"
-		output.Class = "warning"
+		output.Tooltip = "LockiDucky: Not configured\nRun 'lockiducky config' to set up"
+		output.Class = "unconfigured"
 		output.Percentage = 0
-	} else if state.Device == nil || !state.Device.Present {
-		// Device not found / away
-		lockIcon := "Unlocked"
-		if isLocked {
-			lockIcon = "Locked"
+	} else if state.Config.ManualOverride {
+		output.Text = iconPaused
+		output.Alt = "paused"
+		tooltip := "LockiDucky: Paused (click to resume)"
+		if state.Device != nil && state.Device.Present {
+			latencyStr := state.Device.LastLatency.Round(time.Millisecond).String()
+			tooltip = fmt.Sprintf("LockiDucky: Paused (click to resume)\nDevice: %s\nLatency: %s",
+				state.Device.Name, latencyStr)
 		}
-		output.Text = fmt.Sprintf("%s | Away", lockIcon)
-		output.Alt = "device_away"
+		output.Tooltip = tooltip
+		output.Class = "paused"
+		output.Percentage = 50
+	} else if state.Device == nil || !state.Device.Present {
+		output.Text = iconAway
+		output.Alt = "away"
 		tooltip := "LockiDucky: Device away"
 		if state.Device != nil {
-			tooltip = fmt.Sprintf("LockiDucky: Device away\nDevice: %s\nFailures: %d",
+			tooltip = fmt.Sprintf("LockiDucky: Device away\nDevice: %s\nPing failures: %d",
 				state.Device.Name, state.Device.ConsecutiveFailures)
 		}
 		output.Tooltip = tooltip
-		output.Class = "critical"
+		output.Class = "away"
 		output.Percentage = 0
 	} else {
-		// Device present
-		lockIcon := "Unlocked"
-		if isLocked {
-			lockIcon = "Locked"
-		}
-
 		latencyStr := state.Device.LastLatency.Round(time.Millisecond).String()
-
-		if state.Config.ManualOverride {
-			output.Text = fmt.Sprintf("Override | %s", lockIcon)
-			output.Alt = "manual_override"
-			output.Tooltip = fmt.Sprintf("LockiDucky: Manual override active\nDevice: %s\nLatency: %s",
-				state.Device.Name, latencyStr)
-			output.Class = "warning"
-		} else {
-			output.Text = fmt.Sprintf("%s | Present", lockIcon)
-			output.Alt = "active"
-			output.Tooltip = fmt.Sprintf("LockiDucky: Active\nDevice: %s\nLatency: %s\nLast seen: %s ago",
-				state.Device.Name, latencyStr, state.Device.TimeSinceLastSeen().Round(time.Second).String())
-			output.Class = "good"
-		}
-
+		output.Text = iconPresent
+		output.Alt = "present"
+		output.Tooltip = fmt.Sprintf("LockiDucky: Device nearby (click to pause)\nDevice: %s\nLatency: %s",
+			state.Device.Name, latencyStr)
+		output.Class = "present"
 		output.Percentage = 100
 	}
 
