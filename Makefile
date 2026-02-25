@@ -39,7 +39,7 @@ build:
 	$(GOBUILD) $(LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) .
 	@echo "Built $(BINARY_NAME) in $(BUILD_DIR)/"
 	@echo ""
-	@echo "✨ New bluetoothctl implementation - no special permissions needed!"
+	@echo "Run 'sudo setcap cap_net_raw+ep $(BUILD_DIR)/$(BINARY_NAME)' for L2CAP ping support."
 
 # Clean build artifacts
 clean:
@@ -65,6 +65,7 @@ install: build
 	@echo "Installing $(BINARY_NAME) to $(INSTALL_PATH)..."
 	sudo cp $(BUILD_DIR)/$(BINARY_NAME) $(INSTALL_PATH)/
 	sudo chmod +x $(INSTALL_PATH)/$(BINARY_NAME)
+	sudo setcap cap_net_raw+ep $(INSTALL_PATH)/$(BINARY_NAME)
 	@echo "Creating config directory..."
 	@mkdir -p $(CONFIG_DIR)
 	@if [ ! -f $(CONFIG_DIR)/config.yaml ]; then \
@@ -73,8 +74,7 @@ install: build
 	fi
 	@echo "Installation complete"
 	@echo ""
-	@echo "✨ $(BINARY_NAME) is ready! No special permissions required."
-	@echo "Run 'lockiducky check-permissions' to verify system requirements."
+	@echo "$(BINARY_NAME) installed with CAP_NET_RAW for L2CAP ping."
 
 # Uninstall from system
 uninstall:
@@ -192,7 +192,7 @@ setup-service: install
 	@echo "Setting up systemd service..."
 	@mkdir -p ~/.config/systemd/user
 	@echo "[Unit]" > ~/.config/systemd/user/lockiducky.service
-	@echo "Description=LockiDucky RSSI-based screen locker" >> ~/.config/systemd/user/lockiducky.service
+	@echo "Description=LockiDucky Bluetooth proximity screen locker" >> ~/.config/systemd/user/lockiducky.service
 	@echo "After=bluetooth.service" >> ~/.config/systemd/user/lockiducky.service
 	@echo "" >> ~/.config/systemd/user/lockiducky.service
 	@echo "[Service]" >> ~/.config/systemd/user/lockiducky.service
