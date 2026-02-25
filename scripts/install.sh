@@ -80,7 +80,9 @@ install_binary() {
     if [ -f "./lockiducky" ]; then
         sudo cp lockiducky "$INSTALL_DIR/"
         sudo chmod +x "$INSTALL_DIR/lockiducky"
-        print_success "Binary installed"
+        # Grant CAP_NET_RAW so L2CAP ping works without sudo
+        sudo setcap cap_net_raw+ep "$INSTALL_DIR/lockiducky"
+        print_success "Binary installed with CAP_NET_RAW capability"
     else
         print_error "Binary not found. Please build first."
         exit 1
@@ -106,7 +108,7 @@ install_systemd_service() {
     # Create systemd service file
     cat > "$SERVICE_DIR/lockiducky.service" << EOF
 [Unit]
-Description=LockiDucky RSSI-based screen locker
+Description=LockiDucky Bluetooth proximity screen locker
 After=bluetooth.service
 
 [Service]

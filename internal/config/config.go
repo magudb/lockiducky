@@ -101,6 +101,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("ping timeout must be at least 100ms")
 	}
 
+	if c.Ping.Timeout >= c.Ping.Interval {
+		return fmt.Errorf("ping timeout (%v) must be less than ping interval (%v)", c.Ping.Timeout, c.Ping.Interval)
+	}
+
 	if c.Ping.FailureThreshold < 1 {
 		return fmt.Errorf("ping failure threshold must be at least 1")
 	}

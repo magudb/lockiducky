@@ -111,49 +111,28 @@ func GenerateWaybarOutput(state *WidgetState) (string, error) {
 }
 
 // GenerateWaybarCSS returns CSS for Waybar styling.
+// Classes match GenerateWaybarOutput: present, away, paused, unconfigured.
 func GenerateWaybarCSS() string {
 	return `
 /* LockiDucky Waybar Widget Styles */
-#lockiducky {
-    background-color: #1e1e1e;
-    color: #ffffff;
-    border-radius: 8px;
-    padding: 0 10px;
-    margin: 5px;
-    font-family: "Font Awesome 6 Free", monospace;
+#custom-lockiducky {
+    padding: 0 8px;
 }
 
-#lockiducky.good {
-    background-color: #10b981;
-    color: #ffffff;
+#custom-lockiducky.present {
+    color: #8bc34a; /* green - device nearby */
 }
 
-#lockiducky.warning {
-    background-color: #f59e0b;
-    color: #1f2937;
+#custom-lockiducky.away {
+    color: #e06c75; /* red - device gone */
 }
 
-#lockiducky.error,
-#lockiducky.critical {
-    background-color: #ef4444;
-    color: #ffffff;
+#custom-lockiducky.paused {
+    color: #e5c07b; /* yellow - override active */
 }
 
-#lockiducky:hover {
-    background-color: #374151;
-}
-
-#lockiducky.good:hover {
-    background-color: #059669;
-}
-
-#lockiducky.warning:hover {
-    background-color: #d97706;
-}
-
-#lockiducky.error:hover,
-#lockiducky.critical:hover {
-    background-color: #dc2626;
+#custom-lockiducky.unconfigured {
+    color: #6a7a71; /* gray - not set up */
 }
 `
 }

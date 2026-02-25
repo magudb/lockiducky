@@ -80,7 +80,13 @@ func (s *Scanner) StartScanning(ctx context.Context, interval time.Duration, tim
 }
 
 func (s *Scanner) doPing() {
-	result := s.pinger.Ping()
+	// Take a read lock to safely copy the pinger reference, since SetTarget()
+	// can replace s.pinger from another goroutine under a write lock.
+	s.mu.RLock()
+	pinger := s.pinger
+	s.mu.RUnlock()
+
+	result := pinger.Ping()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

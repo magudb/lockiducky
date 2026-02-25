@@ -102,6 +102,7 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	var (
 		lockTimer  *time.Timer
 		wasPresent = false
+		lockDone   = make(chan struct{}, 1) // signals lock timer callback completed
 	)
 
 	for {
@@ -114,6 +115,11 @@ func runDaemon(cmd *cobra.Command, args []string) {
 				lockTimer.Stop()
 			}
 			return
+
+		case <-lockDone:
+			// Lock timer callback completed; nil out the timer on the main goroutine
+			// to avoid a data race (time.AfterFunc runs on a separate goroutine).
+			lockTimer = nil
 
 		case <-ticker.C:
 			// Re-read override from config each cycle so `lockiducky override` takes effect
@@ -179,7 +185,11 @@ func runDaemon(cmd *cobra.Command, args []string) {
 						} else {
 							log.Println("Screen locked")
 						}
-						lockTimer = nil
+						// Signal main goroutine to nil out lockTimer
+						select {
+						case lockDone <- struct{}{}:
+						default:
+						}
 					})
 				}
 			} else if device.Present {

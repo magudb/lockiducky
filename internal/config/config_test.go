@@ -54,6 +54,17 @@ func TestValidate_PingTimeoutTooLow(t *testing.T) {
 	}
 }
 
+func TestValidate_TimeoutExceedsInterval(t *testing.T) {
+	cfg := validConfig()
+	cfg.Ping.Timeout = 5 * time.Second
+	cfg.Ping.Interval = 5 * time.Second
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected error when timeout >= interval, got nil")
+	}
+}
+
 func TestValidate_FailureThresholdZero(t *testing.T) {
 	cfg := validConfig()
 	cfg.Ping.FailureThreshold = 0

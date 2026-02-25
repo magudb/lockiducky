@@ -71,7 +71,6 @@ type LockEvent struct {
 	Action    string // "lock" or "unlock"
 	Reason    string // "proximity", "manual", "timeout"
 	Timestamp int64
-	RSSI      int
 }
 
 type LockState struct {

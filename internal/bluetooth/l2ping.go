@@ -126,9 +126,11 @@ func (p *L2Pinger) Ping() PingResult {
 	}
 
 	// Read responses, skipping L2CAP signaling packets from connection setup
-	// (e.g. Information Request/Response 0x0a/0x0b) until we get our echo response
+	// (e.g. Information Request/Response 0x0a/0x0b) until we get our echo response.
+	// Limit iterations to prevent unbounded spinning if we only get non-echo packets.
+	const maxReadAttempts = 10
 	buf := make([]byte, 1024)
-	for {
+	for range maxReadAttempts {
 		n, err := unix.Read(fd, buf)
 		latency := time.Since(start)
 		if err != nil {
@@ -142,8 +144,8 @@ func (p *L2Pinger) Ping() PingResult {
 			return PingResult{Success: true, Latency: latency}
 		}
 		// Skip other L2CAP signaling packets (info req/rsp, etc.)
-		// The socket timeout will break us out if echo response never arrives
 	}
+	return PingResult{Error: fmt.Errorf("no echo response after %d read attempts", maxReadAttempts)}
 }
 
 // parseMACToBytes converts a colon-separated MAC address string to a 6-byte array.
@@ -167,6 +169,10 @@ func parseMACToBytes(mac string) ([6]byte, error) {
 }
 
 // sockaddrToBytes converts a sockaddrL2 struct to a raw byte slice for syscalls.
+// SAFETY: The returned slice aliases the struct's memory. The caller must ensure
+// the struct outlives the slice (i.e., the struct must not be garbage collected
+// while the slice is in use). In practice this is safe because we only pass the
+// slice to bind/connect syscalls within the same Ping() call where sa is stack-allocated.
 func sockaddrToBytes(sa *sockaddrL2) []byte {
 	size := unsafe.Sizeof(*sa)
 	return unsafe.Slice((*byte)(unsafe.Pointer(sa)), size)
