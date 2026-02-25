@@ -18,9 +18,9 @@ import (
 var daemonCmd = &cobra.Command{
 	Use:   "daemon",
 	Short: "Run LockiDucky as a background daemon",
-	Long: `Start the LockiDucky daemon which continuously monitors your iPhone's
-Bluetooth signal strength and automatically locks/unlocks your computer based
-on proximity thresholds.`,
+	Long: `Start the LockiDucky daemon which continuously monitors your phone's
+Bluetooth presence via L2CAP ping and automatically locks/unlocks your computer
+based on device proximity.`,
 	Run: runDaemon,
 }
 
@@ -28,17 +28,11 @@ func init() {
 	rootCmd.AddCommand(daemonCmd)
 
 	daemonCmd.Flags().BoolP("verbose", "v", false, "Enable verbose logging")
-	daemonCmd.Flags().IntP("scan-interval", "i", 2, "Bluetooth scan interval in seconds")
-	daemonCmd.Flags().IntP("lock-delay", "d", 30, "Delay before locking in seconds")
-	daemonCmd.Flags().Bool("debug", false, "Enable debug mode (shows all bluetoothctl output)")
 	daemonCmd.Flags().Bool("no-lock", false, "Disable actual locking/unlocking (testing mode)")
 }
 
 func runDaemon(cmd *cobra.Command, args []string) {
 	verbose, _ := cmd.Flags().GetBool("verbose")
-	scanInterval, _ := cmd.Flags().GetInt("scan-interval")
-	lockDelay, _ := cmd.Flags().GetInt("lock-delay")
-	debug, _ := cmd.Flags().GetBool("debug")
 	noLock, _ := cmd.Flags().GetBool("no-lock")
 
 	// Load configuration
@@ -54,13 +48,10 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	if verbose {
 		log.Println("Starting LockiDucky daemon...")
 		log.Printf("Target device: %s (%s)", cfg.Device.Name, cfg.Device.MAC)
-		log.Printf("Scan interval: %d seconds", scanInterval)
-		log.Printf("Lock delay: %d seconds", lockDelay)
-		log.Printf("Unlock RSSI: %d dBm", cfg.Thresholds.UnlockRSSI)
-		log.Printf("Lock RSSI: %d dBm", cfg.Thresholds.LockRSSI)
-		if debug {
-			log.Println("Debug mode enabled - will show bluetoothctl output")
-		}
+		log.Printf("Ping interval: %v", cfg.Ping.Interval)
+		log.Printf("Ping timeout: %v", cfg.Ping.Timeout)
+		log.Printf("Failure threshold: %d", cfg.Ping.FailureThreshold)
+		log.Printf("Lock delay: %v", cfg.Timings.LockDelay)
 		if noLock {
 			log.Println("No-lock mode enabled - will not actually lock/unlock")
 		}
@@ -74,13 +65,16 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	defer scanner.Close()
 
 	// Initialize system locker
-	systemLocker, err := locker.NewSystemLocker()
-	if err != nil {
-		log.Fatalf("Failed to create system locker: %v", err)
-	}
+	var systemLocker *locker.SystemLocker
+	if !noLock {
+		systemLocker, err = locker.NewSystemLocker()
+		if err != nil {
+			log.Fatalf("Failed to create system locker: %v", err)
+		}
 
-	if verbose {
-		log.Printf("Using lock method: %s", systemLocker.GetLockMethod())
+		if verbose {
+			log.Printf("Using lock method: %s", systemLocker.GetLockMethod())
+		}
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -99,25 +93,17 @@ func runDaemon(cmd *cobra.Command, args []string) {
 	}()
 
 	// Start Bluetooth scanning in background
-	go func() {
-		err := scanner.StartScanning(ctx, time.Duration(scanInterval)*time.Second)
-		if err != nil && err != context.Canceled {
-			log.Printf("Scanner error: %v", err)
-		}
-	}()
+	scanner.StartScanning(ctx, cfg.Ping.Interval, cfg.Ping.Timeout)
 
 	// Main daemon loop
-	ticker := time.NewTicker(time.Second * 2) // Check state every 2 seconds
+	ticker := time.NewTicker(cfg.Ping.Interval)
 	defer ticker.Stop()
 
 	var (
-		manualOverride = cfg.ManualOverride
 		lockTimer      *time.Timer
-		lastRSSI       = -100
-		stableCount    = 0
-		preventTicker  = time.NewTicker(30 * time.Second) // Prevent lock every 30 seconds when in range
+		wasPresent     = false
+		manualOverride = cfg.ManualOverride
 	)
-	defer preventTicker.Stop()
 
 	for {
 		select {
@@ -125,120 +111,80 @@ func runDaemon(cmd *cobra.Command, args []string) {
 			if verbose {
 				log.Println("Daemon stopped")
 			}
+			if lockTimer != nil {
+				lockTimer.Stop()
+			}
 			return
 
 		case <-ticker.C:
 			if manualOverride {
-				continue // Skip automatic lock/unlock when override is active
-			}
-
-			device := scanner.GetTargetDevice()
-			currentRSSI := -100 // Default to very weak signal
-
-			if device != nil {
-				currentRSSI = device.RSSI
-				if verbose {
-					staleness := "fresh"
-					if device.IsStale(30 * time.Second) {
-						staleness = "STALE"
-					}
-					log.Printf("Device found: %s, RSSI: %d dBm (%s) [%s]",
-						device.Name, device.RSSI, device.EstimateDistance(), staleness)
-				}
-			} else if verbose {
-				log.Println("Target device not found - no device object")
-			}
-
-			// Apply hysteresis to prevent rapid lock/unlock
-			if abs(currentRSSI-lastRSSI) < cfg.Thresholds.Hysteresis {
-				stableCount++
-			} else {
-				if verbose && stableCount > 0 {
-					log.Printf("RSSI changed significantly: %d -> %d (resetting stability counter)", lastRSSI, currentRSSI)
-				}
-				stableCount = 0
-			}
-			lastRSSI = currentRSSI
-
-			// Only act on stable readings (prevent jitter)
-			if stableCount < 3 {
-				if verbose && stableCount > 0 {
-					log.Printf("Waiting for stable signal (%d/3)", stableCount)
-				}
 				continue
 			}
 
-			currentlyLocked := false
-			if !noLock {
-				locked, err := systemLocker.IsLocked()
-				if err != nil {
-					if verbose {
-						log.Printf("Error checking lock status: %v", err)
-					}
-					// Continue without locking functionality if check fails
-					continue
-				}
-				currentlyLocked = locked
-				if verbose {
-					lockStatus := "unlocked"
-					if locked {
-						lockStatus = "LOCKED"
-					}
-					log.Printf("Current lock status: %s", lockStatus)
+			device := scanner.GetTargetDevice()
+			isAway := device.ConsecutiveFailures >= cfg.Ping.FailureThreshold
+
+			if verbose {
+				if device.Present {
+					log.Printf("Device %s: present (latency: %v)",
+						device.Name, device.LastLatency.Round(time.Millisecond))
+				} else {
+					log.Printf("Device %s: away (consecutive failures: %d/%d)",
+						device.Name, device.ConsecutiveFailures, cfg.Ping.FailureThreshold)
 				}
 			}
 
-			// Determine desired state based on RSSI
-			shouldUnlock := currentRSSI >= cfg.Thresholds.UnlockRSSI
-			shouldLock := currentRSSI < cfg.Thresholds.LockRSSI
+			if device.Present && !wasPresent {
+				// Device came back
+				log.Printf("Device returned - canceling lock timer and unlocking if needed")
+				wasPresent = true
 
-			if shouldUnlock && currentlyLocked {
-				log.Printf("Strong signal detected (%d dBm >= %d dBm unlock threshold), attempting unlock...",
-					currentRSSI, cfg.Thresholds.UnlockRSSI)
-				if !noLock {
-					if err := systemLocker.Unlock(); err != nil {
-						log.Printf("Unlock failed: %v - trying to prevent lock instead", err)
-						// Fallback: simulate activity to keep screen awake
-						if err := systemLocker.PreventLock(); err != nil {
-							log.Printf("PreventLock also failed: %v", err)
-						}
-					} else {
-						log.Println("✓ Screen unlocked successfully")
-					}
-				}
 				if lockTimer != nil {
 					lockTimer.Stop()
 					lockTimer = nil
 				}
-			} else if shouldLock && !currentlyLocked {
-				if lockTimer == nil {
-					log.Printf("Weak signal detected (%d dBm < %d dBm lock threshold), starting lock timer (%d seconds)...",
-						currentRSSI, cfg.Thresholds.LockRSSI, lockDelay)
-					lockTimer = time.AfterFunc(time.Duration(lockDelay)*time.Second, func() {
+
+				if !noLock {
+					locked, err := systemLocker.IsLocked()
+					if err != nil {
+						if verbose {
+							log.Printf("Error checking lock status: %v", err)
+						}
+					} else if locked {
+						if err := systemLocker.Unlock(); err != nil {
+							log.Printf("Unlock failed: %v", err)
+						} else {
+							log.Println("Screen unlocked - device is back")
+						}
+					}
+				}
+			} else if isAway && wasPresent {
+				// Device left - start lock grace timer
+				log.Printf("Device away (failures: %d) - starting lock timer (%v)",
+					device.ConsecutiveFailures, cfg.Timings.LockDelay)
+				wasPresent = false
+
+				if lockTimer != nil {
+					lockTimer.Stop()
+				}
+
+				if !noLock {
+					lockTimer = time.AfterFunc(cfg.Timings.LockDelay, func() {
 						log.Println("Lock timer expired, locking screen...")
 						if err := systemLocker.Lock(); err != nil {
 							log.Printf("Error locking: %v", err)
 						} else {
-							log.Println("✓ Screen locked")
+							log.Println("Screen locked")
 						}
 						lockTimer = nil
 					})
 				}
-			} else if !shouldLock && lockTimer != nil {
-				// Cancel lock timer if signal improved
-				log.Printf("Signal improved (%d dBm), canceling lock timer", currentRSSI)
-				lockTimer.Stop()
-				lockTimer = nil
-			}
-
-		case <-preventTicker.C:
-			// Periodically prevent lock when device is in range
-			if !manualOverride && !noLock {
-				device := scanner.GetTargetDevice()
-				if device != nil && device.RSSI >= cfg.Thresholds.UnlockRSSI {
+			} else if device.Present {
+				// Still present - prevent lock
+				if !noLock {
 					if err := systemLocker.PreventLock(); err != nil {
 						if verbose {
-							log.Printf("PreventLock periodic check failed: %v", err)
+							log.Printf("PreventLock failed: %v", err)
 						}
 					} else if verbose {
 						log.Println("Simulated activity to prevent screen lock")
@@ -247,11 +193,4 @@ func runDaemon(cmd *cobra.Command, args []string) {
 			}
 		}
 	}
-}
-
-func abs(x int) int {
-	if x < 0 {
-		return -x
-	}
-	return x
 }
