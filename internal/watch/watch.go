@@ -1,0 +1,148 @@
+// Package watch holds the decision the whole tool exists to make: given a run
+// of answered and unanswered pings, when should the screen lock?
+//
+// It is separated from the daemon command so that decision can be driven a tick
+// at a time in a test, without a Bluetooth adapter or a screen.
+package watch
+
+import (
+	"log"
+	"time"
+
+	"lockiducky/internal/bluetooth"
+	"lockiducky/internal/config"
+	"lockiducky/internal/state"
+)
+
+// Pinger asks the device whether it is still there.
+type Pinger interface {
+	Ping() bluetooth.Result
+}
+
+// Screen is the part of the locker the watcher needs.
+type Screen interface {
+	Lock() error
+	IsLocked() (bool, error)
+}
+
+// Watcher decides when to lock, and publishes what it saw. Everything it
+// remembers between ticks lives here; Tick is only ever called from one
+// goroutine, so none of it needs guarding.
+type Watcher struct {
+	Cfg     *config.Config
+	Pinger  Pinger
+	Screen  Screen
+	Verbose bool
+	DryRun  bool
+
+	failures int
+	lockAt   time.Time
+	// seen records whether the device has answered at all this run.
+	seen bool
+	// armed is what makes a lock allowed. It starts false so a daemon launched
+	// while the phone is elsewhere does not lock the screen out from under a
+	// login, and clears again once a lock succeeds so an absent device is locked
+	// for once rather than once per tick - and so a screen the user has just
+	// unlocked by hand is left alone until the phone is actually back.
+	armed bool
+}
+
+// Tick sends one ping and acts on the answer.
+func (w *Watcher) Tick() {
+	// The ping happens even while override is on, so the bar keeps telling the
+	// truth about where the phone is. Override suppresses locking, not looking.
+	res := w.Pinger.Ping()
+	if res.Success {
+		w.failures = 0
+		w.armed = true
+		w.seen = true
+	} else {
+		w.failures++
+	}
+
+	override := state.Override()
+	switch {
+	case override:
+		w.cancelPendingLock("override is on")
+	case res.Success:
+		w.cancelPendingLock("device is back")
+	default:
+		w.handleAway()
+	}
+
+	switch {
+	case res.Success && w.Verbose:
+		log.Printf("present (%s)", res.Latency.Round(time.Millisecond))
+	case !res.Success && (w.Verbose || w.failures == 1):
+		log.Printf("missed ping %d/%d: %v", w.failures, w.Cfg.Ping.FailureThreshold, res.Err)
+	}
+
+	w.publish(res, override)
+}
+
+func (w *Watcher) handleAway() {
+	if w.failures < w.Cfg.Ping.FailureThreshold || !w.armed {
+		return
+	}
+	if w.lockAt.IsZero() {
+		w.lockAt = time.Now().Add(w.Cfg.LockDelay.D())
+		log.Printf("device away after %d missed pings, locking in %s", w.failures, w.Cfg.LockDelay)
+		return
+	}
+	if time.Now().Before(w.lockAt) {
+		return
+	}
+
+	// Clearing the deadline before the attempt means a failure re-arms the
+	// grace period rather than retrying every tick.
+	w.lockAt = time.Time{}
+
+	if w.DryRun {
+		w.armed = false
+		log.Print("dry run: would lock the screen now")
+		return
+	}
+	if err := w.Screen.Lock(); err != nil {
+		// Stay armed: a locker that failed once should get another go, not be
+		// quietly given up on until the device comes back.
+		log.Printf("could not lock the screen: %v", err)
+		return
+	}
+	w.armed = false
+	log.Print("screen locked")
+}
+
+func (w *Watcher) cancelPendingLock(reason string) {
+	if w.lockAt.IsZero() {
+		return
+	}
+	w.lockAt = time.Time{}
+	log.Printf("pending lock cancelled: %s", reason)
+}
+
+func (w *Watcher) publish(res bluetooth.Result, override bool) {
+	s := &state.State{
+		UpdatedAt:           time.Now(),
+		StaleAfter:          state.Duration(3 * w.Cfg.Ping.Interval.D()),
+		DeviceMAC:           w.Cfg.Device.MAC,
+		DeviceName:          w.Cfg.Device.Name,
+		Present:             res.Success,
+		Seen:                w.seen,
+		Latency:             state.Duration(res.Latency),
+		ConsecutiveFailures: w.failures,
+		Override:            override,
+		LockAt:              w.lockAt,
+	}
+	if res.Err != nil {
+		s.LastError = res.Err.Error()
+	}
+	if locked, err := w.Screen.IsLocked(); err == nil {
+		s.Locked = locked
+	} else if w.Verbose {
+		log.Printf("could not read lock state: %v", err)
+	}
+
+	if err := state.Publish(s); err != nil {
+		log.Printf("could not publish state: %v", err)
+	}
+}

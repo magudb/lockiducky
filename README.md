@@ -272,6 +272,7 @@ The tree is small on purpose:
 
 ```
 cmd/                 one file per subcommand
+internal/watch/      when to lock - the state machine, driven a tick at a time
 internal/bluetooth/  the L2CAP echo socket
 internal/config/     YAML config and its embedded template
 internal/locker/     locking, as two shell commands
