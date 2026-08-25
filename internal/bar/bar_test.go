@@ -108,3 +108,18 @@ func TestJSONIsOneParsableLine(t *testing.T) {
 		t.Error("decoded text is empty")
 	}
 }
+
+// Both bars render tooltips as Pango markup, so a device name is not safe to
+// interpolate raw.
+func TestTooltipEscapesTheDeviceName(t *testing.T) {
+	s := fresh()
+	s.DeviceName = `Ben & Jerry's <phone>`
+
+	got := Render(s).Tooltip
+	if strings.Contains(got, "<phone>") {
+		t.Errorf("angle brackets reached the tooltip unescaped: %q", got)
+	}
+	if !strings.Contains(got, "&amp;") {
+		t.Errorf("ampersand was not escaped: %q", got)
+	}
+}

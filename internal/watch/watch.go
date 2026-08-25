@@ -47,6 +47,33 @@ type Watcher struct {
 	armed bool
 }
 
+// Resume carries a previous daemon's view across a restart. Without it, a
+// `systemctl restart` or a crash-restart while the device is out of range
+// leaves the watcher disarmed and silently unable to lock until the device
+// comes back - the exact situation you most want it working in.
+//
+// It deliberately only spans a restart, not an arbitrary gap: the published
+// state lives in $XDG_RUNTIME_DIR, which the session takes with it on logout,
+// and anything older than a handful of intervals is treated as a cold start so
+// that a daemon started by hand hours later still refuses to lock a session the
+// user is plainly sitting at.
+func (w *Watcher) Resume(prev *state.State) bool {
+	if prev == nil || prev.DeviceMAC != w.Cfg.Device.MAC {
+		return false
+	}
+	if time.Since(prev.UpdatedAt) > 10*w.Cfg.Ping.Interval.D() {
+		return false
+	}
+
+	w.seen = prev.Seen
+	// A screen that is already locked needs no second lock; the next answered
+	// ping re-arms anyway.
+	w.armed = prev.Seen && !prev.Locked
+	w.failures = prev.ConsecutiveFailures
+	w.lockAt = prev.LockAt
+	return true
+}
+
 // Tick sends one ping and acts on the answer.
 func (w *Watcher) Tick() {
 	// The ping happens even while override is on, so the bar keeps telling the

@@ -33,19 +33,25 @@ func showStatus(cmd *cobra.Command, _ []string) error {
 	asBar, _ := cmd.Flags().GetBool("bar")
 
 	s, err := state.Read()
-	if err != nil {
-		return err
-	}
 
-	// The bar polls this on a timer, so a missing daemon is a state to render,
-	// not an error to exit on.
+	// The bar polls this on a timer and shows nothing at all when the command
+	// fails, so every failure has to come out as a state to render. An
+	// unreadable state file means the same thing to a viewer as a stopped
+	// daemon: nothing is watching.
 	if asBar {
+		if err != nil {
+			s = nil
+		}
 		line, err := bar.JSON(s)
 		if err != nil {
 			return err
 		}
 		fmt.Println(line)
 		return nil
+	}
+
+	if err != nil {
+		return err
 	}
 
 	if asJSON {

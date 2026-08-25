@@ -62,20 +62,19 @@ func runDaemon(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Clearing on the way out is what makes the bar say "not running" rather
-	// than showing the last thing this daemon happened to see.
-	defer func() {
-		if err := state.Clear(); err != nil {
-			log.Printf("could not clear published state: %v", err)
-		}
-	}()
-
 	w := &watch.Watcher{
 		Cfg:     cfg,
 		Pinger:  pinger,
 		Screen:  screen,
 		Verbose: verbose,
 		DryRun:  dryRun,
+	}
+
+	// The published state is deliberately left behind on exit so a restart can
+	// pick up where the last run left off. Readers fall back to "not running"
+	// once it goes stale, which is what makes that safe.
+	if prev, err := state.Read(); err == nil && w.Resume(prev) {
+		log.Print("resumed the previous run's view of the device")
 	}
 
 	ticker := time.NewTicker(cfg.Ping.Interval.D())

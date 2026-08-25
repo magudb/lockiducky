@@ -2,9 +2,9 @@
 
 **Locks your screen when your phone walks away.**
 
-LockiDucky pings a Bluetooth device you carry — a phone, a watch, earbuds — with
-L2CAP echo requests. While it answers, nothing happens. When it stops answering
-for long enough, the screen locks. Walking back cancels a pending lock.
+LockiDucky pings a Bluetooth device you carry with L2CAP echo requests. While it
+answers, nothing happens. When it stops answering for long enough, the screen
+locks. Walking back cancels a pending lock.
 
 Built for [Omarchy 4](https://omarchy.org) (Hyprland + Quickshell), with a logind
 fallback for everything else.
@@ -22,18 +22,21 @@ Screen:   unlocked
 ## Why echo requests and not signal strength
 
 The obvious design is to watch RSSI and lock when the signal gets weak. That does
-not work with an iPhone on Linux: it uses a randomised address and does not
-advertise a usable signal strength to a `bluetoothctl` scan, so the reading is
-either missing or meaningless.
+not work with an iPhone on Linux: it rotates the address it advertises over BLE
+and reports no usable signal strength to a `bluetoothctl` scan, so the reading is
+either missing or attached to an address that will not be there next time.
 
-An L2CAP echo request — the thing `l2ping` sends — is a yes/no question to a
-specific address, and a paired iPhone answers it in 10–40 ms. Presence is a much
-sturdier signal than distance, and the whole design follows from that: LockiDucky
-counts consecutive unanswered pings, not decibels.
+An L2CAP echo request — the thing `l2ping` sends — is a yes/no question sent to
+the stable classic-Bluetooth address you get from pairing, and an iPhone answers
+it in 10–40 ms. Presence is a sturdier signal than distance, and the whole design
+follows from that: LockiDucky counts consecutive unanswered pings, not decibels.
 
 ## Requirements
 
-- Linux with Bluetooth and a device paired to this machine
+- Linux with a Bluetooth adapter
+- A device paired to this machine that speaks **classic Bluetooth (BR/EDR)** —
+  phones and headphones do. L2CAP echo cannot reach BLE-only hardware, so most
+  fitness bands and BLE-only tags will never answer and are not usable here.
 - `CAP_NET_RAW`, because L2CAP echo needs a raw socket (`make install` sets it)
 - Go 1.25+ to build from source
 - Omarchy 4 for the bar widget and the tested lock path; elsewhere LockiDucky
@@ -142,7 +145,10 @@ which.
 <details>
 <summary>Waybar (Omarchy 3 and other setups)</summary>
 
-The JSON is Waybar's format, so a Waybar custom module works too:
+The JSON is Waybar's format, so a Waybar custom module works too. Define it, then
+add `"custom/lockiducky"` to one of the `modules-left` / `modules-center` /
+`modules-right` arrays — defining a module without listing it there is the usual
+reason nothing shows up:
 
 ```jsonc
 "custom/lockiducky": {
@@ -238,7 +244,8 @@ your idle daemon's job, and fighting it from here only produces surprises.
 
 **It is not a security boundary.** Bluetooth presence is spoofable and a paired
 device that is merely nearby is enough. Treat it as a convenience that makes you
-lock more often than you otherwise would, not as authentication.
+lock more often than you otherwise would, not as authentication — see
+[SECURITY.md](SECURITY.md).
 
 ## Troubleshooting
 
@@ -250,8 +257,11 @@ lock more often than you otherwise would, not as authentication.
 its Bluetooth is off, or it was never paired. Pair and trust it in
 `bluetoothctl`, then retry `lockiducky ping`.
 
-**Bar widget shows 󰌿** — the daemon is not publishing.
+**Bar widget shows 󰌿** — either the daemon is not publishing, or it has not had
+an answer from the device yet; the tooltip says which.
 `systemctl --user status lockiducky` and `journalctl --user -u lockiducky`.
+Those logs name your device's Bluetooth address, so redact it before pasting
+them into an issue — it identifies hardware you carry around.
 
 **Nothing happens when the device leaves** — check `lockiducky status` for an
 override you forgot, then run `lockiducky daemon --verbose --dry-run` in a

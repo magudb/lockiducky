@@ -9,17 +9,19 @@ package bar
 import (
 	"encoding/json"
 	"fmt"
+	"html"
 	"strings"
 
 	"lockiducky/internal/state"
 )
 
-// Nerd Font glyphs.
+// Nerd Font glyphs, from the Material Design Icons range. A bar without a Nerd
+// Font shows tofu, which is why the tooltip carries the whole story too.
 const (
-	iconPresent = "\U000F0306" // lock-open-variant: device nearby
-	iconAway    = "\U000F033E" // lock: device gone, lock pending or done
-	iconPaused  = "\U000F03E4" // pause: automatic locking paused
-	iconUnknown = "\U000F033F" // lock-question: not configured or daemon down
+	iconPresent = "\U000F0306" // open padlock: device nearby
+	iconAway    = "\U000F033E" // closed padlock: device gone
+	iconPaused  = "\U000F03E4" // pause bars: automatic locking paused
+	iconUnknown = "\U000F033F" // padlock with a question mark: nothing is watching
 )
 
 // Output is one bar payload.
@@ -88,8 +90,10 @@ func JSON(s *state.State) (string, error) {
 	return string(out), nil
 }
 
+// tooltip escapes the device name because both bars render tooltips as Pango
+// markup, where a name containing & or < would swallow the rest of the text.
 func tooltip(headline, device string, s *state.State) string {
-	lines := []string{headline, "Device: " + device}
+	lines := []string{headline, "Device: " + html.EscapeString(device)}
 	if s.Present {
 		lines = append(lines, "Latency: "+s.Latency.String())
 	} else {

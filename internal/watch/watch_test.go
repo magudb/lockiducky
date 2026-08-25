@@ -236,3 +236,66 @@ func TestFailureCountResetsOnAnAnswer(t *testing.T) {
 		t.Errorf("consecutive failures = %d after an answer, want 0", s.ConsecutiveFailures)
 	}
 }
+
+// A restart while the device is away is exactly when locking matters most, and
+// a fresh watcher starts disarmed. Resume is what bridges that.
+func TestResumeAcrossARestartStaysArmed(t *testing.T) {
+	w, screen := newWatcher(t, []bool{false}, 0)
+
+	prev := &state.State{
+		UpdatedAt:  time.Now(),
+		DeviceMAC:  w.Cfg.Device.MAC,
+		Seen:       true,
+		StaleAfter: state.Duration(3 * time.Second),
+	}
+	if !w.Resume(prev) {
+		t.Fatal("Resume declined a state from a moment ago for the same device")
+	}
+
+	ticks(w, 4)
+	if screen.locks != 1 {
+		t.Errorf("locks = %d after resuming armed, want 1", screen.locks)
+	}
+}
+
+func TestResumeDeclinesWhatItShould(t *testing.T) {
+	tests := []struct {
+		name string
+		prev *state.State
+	}{
+		{"nothing published", nil},
+		{"a different device", &state.State{UpdatedAt: time.Now(), DeviceMAC: "00:00:5E:00:53:09", Seen: true}},
+		{"a state from an old session", &state.State{UpdatedAt: time.Now().Add(-time.Hour), DeviceMAC: "00:00:5E:00:53:01", Seen: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, screen := newWatcher(t, []bool{false}, 0)
+			if w.Resume(tt.prev) {
+				t.Fatal("Resume accepted a state it should have declined")
+			}
+			ticks(w, 10)
+			if screen.locks != 0 {
+				t.Errorf("locked %d times after declining to resume", screen.locks)
+			}
+		})
+	}
+}
+
+// The previous run had already locked, so there is nothing left to do until the
+// device is actually back.
+func TestResumeDoesNotRelockAnAlreadyLockedScreen(t *testing.T) {
+	w, screen := newWatcher(t, []bool{false}, 0)
+
+	w.Resume(&state.State{
+		UpdatedAt: time.Now(),
+		DeviceMAC: w.Cfg.Device.MAC,
+		Seen:      true,
+		Locked:    true,
+	})
+
+	ticks(w, 10)
+	if screen.locks != 0 {
+		t.Errorf("locked %d times over an already-locked screen", screen.locks)
+	}
+}

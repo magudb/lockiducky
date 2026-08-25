@@ -59,6 +59,16 @@ func toggleOverride(cmd *cobra.Command, _ []string) error {
 	if err := state.SetOverride(want); err != nil {
 		return err
 	}
+
+	// The daemon would republish this on its next tick, but that is a ping
+	// interval away and this is usually a bar click waiting for feedback. Patch
+	// the published state so the next poll shows it; the daemon writes the same
+	// value shortly after. Best effort - the flag file is what actually counts.
+	if s, err := state.Read(); err == nil && s != nil {
+		s.Override = want
+		_ = state.Publish(s)
+	}
+
 	if want {
 		fmt.Println("Automatic locking paused")
 	} else {
