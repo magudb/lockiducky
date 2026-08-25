@@ -5,184 +5,96 @@ import (
 	"fmt"
 	"time"
 
-	"lockiducky/internal/bluetooth"
-	"lockiducky/internal/config"
-	"lockiducky/internal/locker"
-	"lockiducky/internal/waybar"
+	"lockiducky/internal/bar"
+	"lockiducky/internal/state"
 
 	"github.com/spf13/cobra"
 )
 
-type Status struct {
-	Locked              bool   `json:"locked"`
-	ManualOverride      bool   `json:"manual_override"`
-	DevicePresent       bool   `json:"device_present"`
-	Latency             string `json:"latency"`
-	ConsecutiveFailures int    `json:"consecutive_failures"`
-	Status              string `json:"status"`
-}
-
 var statusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show current LockiDucky status",
-	Long: `Display the current status of LockiDucky including:
-- Lock state
-- Manual override status
-- Device presence (via L2CAP ping)
-- Ping latency
-- Consecutive ping failures`,
-	Run: showStatus,
+	Short: "Show what the daemon currently sees",
+	Long: `Print the daemon's live view: whether the device is present, how long the
+last ping took, and whether a lock is pending.
+
+This reads the state the daemon publishes, so it needs no Bluetooth access and
+never pings the device itself.`,
+	RunE: showStatus,
 }
 
 func init() {
 	rootCmd.AddCommand(statusCmd)
-
-	statusCmd.Flags().BoolP("json", "j", false, "Output status as JSON")
-	statusCmd.Flags().BoolP("watch", "w", false, "Continuously watch status")
-	statusCmd.Flags().Bool("waybar", false, "Output in Waybar format")
+	statusCmd.Flags().Bool("json", false, "print the raw published state as JSON")
+	statusCmd.Flags().Bool("bar", false, "print one line of status-bar JSON")
 }
 
-func showStatus(cmd *cobra.Command, args []string) {
-	jsonOutput, _ := cmd.Flags().GetBool("json")
-	watch, _ := cmd.Flags().GetBool("watch")
-	waybarOutput, _ := cmd.Flags().GetBool("waybar")
+func showStatus(cmd *cobra.Command, _ []string) error {
+	asJSON, _ := cmd.Flags().GetBool("json")
+	asBar, _ := cmd.Flags().GetBool("bar")
 
-	// Load configuration
-	cfg, err := config.Load()
+	s, err := state.Read()
 	if err != nil {
-		fmt.Printf("Error loading config: %v\n", err)
-		return
+		return err
 	}
 
-	// Do a single L2CAP ping to check device status
-	var device *bluetooth.Device
-	if cfg.Device.MAC != "" {
-		pinger, err := bluetooth.NewL2Pinger(cfg.Device.MAC)
+	// The bar polls this on a timer, so a missing daemon is a state to render,
+	// not an error to exit on.
+	if asBar {
+		line, err := bar.JSON(s)
 		if err != nil {
-			fmt.Printf("Error creating pinger: %v\n", err)
-		} else {
-			pinger.SetTimeout(cfg.Ping.Timeout)
-			result := pinger.Ping()
-			device = &bluetooth.Device{
-				MAC:  cfg.Device.MAC,
-				Name: cfg.Device.Name,
-			}
-			if result.Success {
-				device.Present = true
-				device.LastSeen = time.Now()
-				device.LastLatency = result.Latency
-				device.ConsecutiveFailures = 0
-			} else {
-				device.Present = false
-				device.ConsecutiveFailures = 1
-			}
+			return err
 		}
+		fmt.Println(line)
+		return nil
 	}
 
-	// Initialize locker for status check
-	var systemLocker *locker.SystemLocker
-	systemLocker, err = locker.NewSystemLocker()
-	if err != nil {
-		fmt.Printf("Error creating locker: %v\n", err)
-	}
-
-	// Handle Waybar output
-	if waybarOutput {
-		state := &waybar.WidgetState{
-			Config: cfg,
-			Locker: systemLocker,
-			Device: device,
+	if asJSON {
+		if s == nil {
+			fmt.Println("null")
+			return nil
 		}
-
-		output, err := waybar.GenerateWaybarOutput(state)
+		out, err := json.MarshalIndent(s, "", "  ")
 		if err != nil {
-			fmt.Printf("Error generating Waybar output: %v\n", err)
-			return
+			return err
 		}
-		fmt.Println(output)
-		return
+		fmt.Println(string(out))
+		return nil
 	}
 
-	// Get lock status
-	isLocked := false
-	if systemLocker != nil {
-		locked, err := systemLocker.IsLocked()
-		if err == nil {
-			isLocked = locked
-		}
+	if s == nil || s.Stale() {
+		fmt.Println("Daemon:   not running")
+		fmt.Println("Start it: systemctl --user start lockiducky")
+		return nil
 	}
 
-	// Build status
-	devicePresent := device != nil && device.Present
-	latencyStr := "N/A"
-	consecutiveFailures := 0
-	if device != nil {
-		if device.Present {
-			latencyStr = device.LastLatency.Round(time.Millisecond).String()
-		}
-		consecutiveFailures = device.ConsecutiveFailures
+	device := s.DeviceName
+	if device == "" {
+		device = s.DeviceMAC
 	}
+	fmt.Printf("Device:   %s (%s)\n", device, s.DeviceMAC)
 
-	status := Status{
-		Locked:              isLocked,
-		ManualOverride:      cfg.ManualOverride,
-		DevicePresent:       devicePresent,
-		Latency:             latencyStr,
-		ConsecutiveFailures: consecutiveFailures,
-		Status:              determineStatus(cfg, devicePresent, isLocked),
-	}
-
-	if jsonOutput {
-		output, err := json.MarshalIndent(status, "", "  ")
-		if err != nil {
-			fmt.Printf("Error marshaling status: %v\n", err)
-			return
-		}
-		fmt.Println(string(output))
+	if s.Present {
+		fmt.Printf("Presence: present (%s)\n", s.Latency.D().Round(time.Millisecond))
 	} else {
-		if isLocked {
-			fmt.Printf("Lock Status: LOCKED\n")
-		} else {
-			fmt.Printf("Lock Status: Unlocked\n")
-		}
-
-		if device != nil {
-			fmt.Printf("Device: %s (%s)\n", cfg.Device.Name, cfg.Device.MAC)
-			if devicePresent {
-				fmt.Printf("Presence: Present (latency: %s)\n", latencyStr)
-			} else {
-				fmt.Printf("Presence: Away (failures: %d)\n", consecutiveFailures)
-			}
-		}
-
-		fmt.Printf("Status: %s\n", status.Status)
-
-		if status.ManualOverride {
-			fmt.Printf("Manual Override: ACTIVE\n")
-		}
-		if cfg.Device.MAC == "" {
-			fmt.Printf("Warning: No target device configured. Run 'lockiducky config' to set up.\n")
-		}
+		fmt.Printf("Presence: away (%d missed pings)\n", s.ConsecutiveFailures)
+	}
+	if s.LastError != "" {
+		fmt.Printf("Last ping: %s\n", s.LastError)
 	}
 
-	if watch {
-		fmt.Println("\nWatching status (Ctrl+C to stop)...")
-		// NOTE: Watch mode not implemented. Would require polling in a loop
+	fmt.Printf("Screen:   %s\n", lockedWord(s.Locked))
+	if s.Override {
+		fmt.Println("Override: ON - automatic locking is paused")
+	} else if !s.LockAt.IsZero() {
+		fmt.Printf("Locking:  at %s (in %s)\n",
+			s.LockAt.Format("15:04:05"), time.Until(s.LockAt).Round(time.Second))
 	}
+	return nil
 }
 
-func determineStatus(cfg *config.Config, devicePresent, isLocked bool) string {
-	if cfg.Device.MAC == "" {
-		return "Not configured"
+func lockedWord(locked bool) string {
+	if locked {
+		return "locked"
 	}
-	if cfg.ManualOverride {
-		return "Manual override active"
-	}
-	if !devicePresent {
-		return "Target device not found"
-	}
-	if isLocked {
-		return "Screen locked - device present"
-	}
-	return "Active - device present"
+	return "unlocked"
 }

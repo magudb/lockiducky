@@ -1,95 +1,99 @@
-// Package locker provides cross-platform screen lock/unlock functionality.
+// Package locker locks the screen and reports whether it is locked.
 //
-// It automatically detects the available screen locking mechanism (systemd,
-// Cinnamon, GNOME, KDE, xdg-screensaver, etc.) and provides a unified interface
-// for locking, unlocking, and checking lock status.
+// There is deliberately no Unlock: Omarchy 4's lock screen is a Quickshell
+// ext-session-lock surface gated on PAM, with no programmatic way out. Coming
+// back cancels a pending lock; once locked, you authenticate.
 package locker
 
 import (
+	"errors"
 	"fmt"
-	"log"
-	"runtime"
+	"os/exec"
+	"strings"
+
+	"lockiducky/internal/config"
 )
 
-type Locker interface {
-	Lock() error
-	Unlock() error
-	IsLocked() (bool, error)
-	GetLockMethod() string
-	PreventLock() error // Simulate activity to prevent screen lock
+// Locker runs a shell command to lock, and another to ask whether the screen is
+// locked. A command that prints anything containing "true" or "yes" means locked.
+type Locker struct {
+	method    string
+	lockCmd   string
+	statusCmd string
 }
 
-type SystemLocker struct {
-	impl Locker
-}
+// New picks a locking backend. Explicit config wins; otherwise Omarchy's shell
+// is preferred over logind, because Omarchy 4's lock screen does not implement
+// the logind lock protocol and would ignore loginctl entirely.
+func New(cfg config.Lock) (*Locker, error) {
+	l := &Locker{
+		method:    "config",
+		lockCmd:   strings.TrimSpace(cfg.Command),
+		statusCmd: strings.TrimSpace(cfg.IsLockedCommand),
+	}
+	if l.lockCmd != "" {
+		return l, nil
+	}
 
-func NewSystemLocker() (*SystemLocker, error) {
-	var impl Locker
-	var err error
-
-	switch runtime.GOOS {
-	case "linux":
-		impl, err = NewLinuxLocker()
-	case "darwin":
-		return nil, fmt.Errorf("macOS support not implemented yet")
-	case "windows":
-		return nil, fmt.Errorf("Windows support not implemented yet")
+	switch {
+	case onPath("omarchy-system-lock"):
+		l.method = "omarchy"
+		l.lockCmd = "omarchy-system-lock"
+	case onPath("loginctl"):
+		l.method = "loginctl"
+		l.lockCmd = "loginctl lock-session"
 	default:
-		return nil, fmt.Errorf("unsupported operating system: %s", runtime.GOOS)
+		return nil, errors.New("no screen locker found: install Omarchy or systemd, " +
+			"or set lock.command in the config")
 	}
 
+	// Asking is detected separately from locking: Omarchy 3 locks through
+	// omarchy-system-lock but has no omarchy-shell to ask, and only Omarchy 4's
+	// Quickshell lock knows its own state.
+	if l.statusCmd == "" {
+		switch {
+		case onPath("omarchy-shell"):
+			l.statusCmd = "omarchy-shell lock isLocked"
+		case onPath("loginctl"):
+			l.statusCmd = "loginctl show-session auto -p LockedHint"
+		}
+	}
+
+	return l, nil
+}
+
+// Method names the backend in use, for logs and `lockiducky status`.
+func (l *Locker) Method() string { return l.method }
+
+// Lock locks the screen.
+func (l *Locker) Lock() error {
+	if _, err := run(l.lockCmd); err != nil {
+		return fmt.Errorf("lock command %q: %w", l.lockCmd, err)
+	}
+	return nil
+}
+
+// IsLocked reports whether the screen is currently locked. It returns false
+// with no error when no status command is configured, since not knowing is not
+// a failure the caller can act on.
+func (l *Locker) IsLocked() (bool, error) {
+	if l.statusCmd == "" {
+		return false, nil
+	}
+	out, err := run(l.statusCmd)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create system locker: %w", err)
+		return false, fmt.Errorf("lock status command %q: %w", l.statusCmd, err)
 	}
-
-	return &SystemLocker{impl: impl}, nil
+	out = strings.ToLower(out)
+	return strings.Contains(out, "true") || strings.Contains(out, "yes"), nil
 }
 
-func (s *SystemLocker) Lock() error {
-	log.Println("Locking screen...")
-	return s.impl.Lock()
+func run(command string) (string, error) {
+	out, err := exec.Command("sh", "-c", command).Output() //nolint:gosec // operator-supplied command
+	return strings.TrimSpace(string(out)), err
 }
 
-func (s *SystemLocker) Unlock() error {
-	log.Println("Unlocking screen...")
-	return s.impl.Unlock()
-}
-
-func (s *SystemLocker) IsLocked() (bool, error) {
-	return s.impl.IsLocked()
-}
-
-func (s *SystemLocker) GetLockMethod() string {
-	return s.impl.GetLockMethod()
-}
-
-func (s *SystemLocker) PreventLock() error {
-	return s.impl.PreventLock()
-}
-
-type LockEvent struct {
-	Action    string // "lock" or "unlock"
-	Reason    string // "proximity", "manual", "timeout"
-	Timestamp int64
-}
-
-type LockState struct {
-	IsLocked       bool
-	ManualOverride bool
-	LastAction     string
-	LastReason     string
-}
-
-func (s *SystemLocker) GetState() (*LockState, error) {
-	locked, err := s.IsLocked()
-	if err != nil {
-		return nil, err
-	}
-
-	return &LockState{
-		IsLocked:       locked,
-		ManualOverride: false, // NOTE: Override state not tracked - would need IPC/shared state
-		LastAction:     "unknown",
-		LastReason:     "unknown",
-	}, nil
+func onPath(name string) bool {
+	_, err := exec.LookPath(name)
+	return err == nil
 }

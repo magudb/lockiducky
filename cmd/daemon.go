@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"log"
-	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -11,199 +10,191 @@ import (
 	"lockiducky/internal/bluetooth"
 	"lockiducky/internal/config"
 	"lockiducky/internal/locker"
+	"lockiducky/internal/state"
 
 	"github.com/spf13/cobra"
 )
 
 var daemonCmd = &cobra.Command{
 	Use:   "daemon",
-	Short: "Run LockiDucky as a background daemon",
-	Long: `Start the LockiDucky daemon which continuously monitors your phone's
-Bluetooth presence via L2CAP ping and automatically locks/unlocks your computer
-based on device proximity.`,
-	Run: runDaemon,
+	Short: "Watch the device and lock the screen when it leaves",
+	Long: `Ping the configured device on an interval and lock the screen once it has
+missed enough pings in a row and the grace period has elapsed.
+
+The daemon is the only process that opens an L2CAP socket. It publishes what it
+sees so 'lockiducky status' and the bar widget can read it without pinging again.`,
+	RunE: runDaemon,
 }
 
 func init() {
 	rootCmd.AddCommand(daemonCmd)
-
-	daemonCmd.Flags().BoolP("verbose", "v", false, "Enable verbose logging")
-	daemonCmd.Flags().Bool("no-lock", false, "Disable actual locking/unlocking (testing mode)")
+	daemonCmd.Flags().BoolP("verbose", "v", false, "log every ping")
+	daemonCmd.Flags().Bool("dry-run", false, "report what would happen, but never lock")
 }
 
-func runDaemon(cmd *cobra.Command, args []string) {
+func runDaemon(cmd *cobra.Command, _ []string) error {
 	verbose, _ := cmd.Flags().GetBool("verbose")
-	noLock, _ := cmd.Flags().GetBool("no-lock")
+	dryRun, _ := cmd.Flags().GetBool("dry-run")
 
-	// Load configuration
-	cfg, err := config.Load()
+	cfg, err := loadConfig()
 	if err != nil {
-		log.Fatalf("Failed to load configuration: %v", err)
+		return err
 	}
 
-	if cfg.Device.MAC == "" {
-		log.Fatal("No target device configured. Please run 'lockiducky config' first.")
-	}
-
-	if verbose {
-		log.Println("Starting LockiDucky daemon...")
-		log.Printf("Target device: %s (%s)", cfg.Device.Name, cfg.Device.MAC)
-		log.Printf("Ping interval: %v", cfg.Ping.Interval)
-		log.Printf("Ping timeout: %v", cfg.Ping.Timeout)
-		log.Printf("Failure threshold: %d", cfg.Ping.FailureThreshold)
-		log.Printf("Lock delay: %v", cfg.Timings.LockDelay)
-		if noLock {
-			log.Println("No-lock mode enabled - will not actually lock/unlock")
-		}
-	}
-
-	// Initialize Bluetooth scanner
-	scanner, err := bluetooth.NewScanner(cfg.Device.MAC)
+	pinger, err := bluetooth.NewPinger(cfg.Device.MAC)
 	if err != nil {
-		log.Fatalf("Failed to create Bluetooth scanner: %v", err)
+		return err
 	}
-	defer scanner.Close()
+	pinger.SetTimeout(cfg.Ping.Timeout.D())
 
-	// Initialize system locker
-	var systemLocker *locker.SystemLocker
-	if !noLock {
-		systemLocker, err = locker.NewSystemLocker()
-		if err != nil {
-			log.Fatalf("Failed to create system locker: %v", err)
-		}
-
-		if verbose {
-			log.Printf("Using lock method: %s", systemLocker.GetLockMethod())
-		}
+	screen, err := locker.New(cfg.Lock)
+	if err != nil {
+		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	log.Printf("watching %s every %s, locking via %s after %d missed pings + %s",
+		pinger.MAC(), cfg.Ping.Interval, screen.Method(), cfg.Ping.FailureThreshold, cfg.LockDelay)
+	if dryRun {
+		log.Print("dry run: the screen will not actually be locked")
+	}
 
-	// Handle graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 
-	go func() {
-		<-sigChan
-		if verbose {
-			log.Println("Received shutdown signal, stopping daemon...")
+	w := &watcher{cfg: cfg, pinger: pinger, screen: screen, verbose: verbose, dryRun: dryRun}
+	defer func() {
+		if err := state.Clear(); err != nil {
+			log.Printf("could not clear published state: %v", err)
 		}
-		cancel()
 	}()
 
-	// Start Bluetooth scanning in background
-	scanner.StartScanning(ctx, cfg.Ping.Interval, cfg.Ping.Timeout)
-
-	// Main daemon loop
-	ticker := time.NewTicker(cfg.Ping.Interval)
+	ticker := time.NewTicker(cfg.Ping.Interval.D())
 	defer ticker.Stop()
 
-	var (
-		lockTimer  *time.Timer
-		wasPresent = false
-		lockDone   = make(chan struct{}, 1) // signals lock timer callback completed
-	)
-
+	w.tick()
 	for {
 		select {
 		case <-ctx.Done():
-			if verbose {
-				log.Println("Daemon stopped")
-			}
-			if lockTimer != nil {
-				lockTimer.Stop()
-			}
-			return
-
-		case <-lockDone:
-			// Lock timer callback completed; nil out the timer on the main goroutine
-			// to avoid a data race (time.AfterFunc runs on a separate goroutine).
-			lockTimer = nil
-
+			log.Print("stopped")
+			return nil
 		case <-ticker.C:
-			// Re-read override from config each cycle so `lockiducky override` takes effect
-			if liveCfg, err := config.Load(); err == nil && liveCfg.ManualOverride {
-				if verbose {
-					log.Println("Manual override active - skipping")
-				}
-				continue
-			}
-
-			device := scanner.GetTargetDevice()
-			isAway := device.ConsecutiveFailures >= cfg.Ping.FailureThreshold
-
-			if verbose {
-				if device.Present {
-					log.Printf("Device %s: present (latency: %v)",
-						device.Name, device.LastLatency.Round(time.Millisecond))
-				} else {
-					log.Printf("Device %s: away (consecutive failures: %d/%d)",
-						device.Name, device.ConsecutiveFailures, cfg.Ping.FailureThreshold)
-				}
-			}
-
-			if device.Present && !wasPresent {
-				// Device came back
-				log.Printf("Device returned - canceling lock timer and unlocking if needed")
-				wasPresent = true
-
-				if lockTimer != nil {
-					lockTimer.Stop()
-					lockTimer = nil
-				}
-
-				if !noLock {
-					locked, err := systemLocker.IsLocked()
-					if err != nil {
-						if verbose {
-							log.Printf("Error checking lock status: %v", err)
-						}
-					} else if locked {
-						if err := systemLocker.Unlock(); err != nil {
-							log.Printf("Unlock failed: %v", err)
-						} else {
-							log.Println("Screen unlocked - device is back")
-						}
-					}
-				}
-			} else if isAway && wasPresent {
-				// Device left - start lock grace timer
-				log.Printf("Device away (failures: %d) - starting lock timer (%v)",
-					device.ConsecutiveFailures, cfg.Timings.LockDelay)
-				wasPresent = false
-
-				if lockTimer != nil {
-					lockTimer.Stop()
-				}
-
-				if !noLock {
-					lockTimer = time.AfterFunc(cfg.Timings.LockDelay, func() {
-						log.Println("Lock timer expired, locking screen...")
-						if err := systemLocker.Lock(); err != nil {
-							log.Printf("Error locking: %v", err)
-						} else {
-							log.Println("Screen locked")
-						}
-						// Signal main goroutine to nil out lockTimer
-						select {
-						case lockDone <- struct{}{}:
-						default:
-						}
-					})
-				}
-			} else if device.Present {
-				// Still present - prevent lock
-				if !noLock {
-					if err := systemLocker.PreventLock(); err != nil {
-						if verbose {
-							log.Printf("PreventLock failed: %v", err)
-						}
-					} else if verbose {
-						log.Println("Simulated activity to prevent screen lock")
-					}
-				}
-			}
+			w.tick()
 		}
+	}
+}
+
+// watcher holds everything that survives one tick.
+//
+// A pending lock is a deadline rather than a timer goroutine, so there is no
+// callback racing the loop for the same fields and cancelling is just clearing
+// a timestamp.
+type watcher struct {
+	cfg     *config.Config
+	pinger  *bluetooth.Pinger
+	screen  *locker.Locker
+	verbose bool
+	dryRun  bool
+
+	failures int
+	lockAt   time.Time
+	// seen records whether the device has ever answered this run.
+	seen bool
+	// armed gates locking on having seen the device at least once. It starts
+	// false so a daemon launched while the phone is elsewhere does not lock the
+	// screen out from under a login, and goes false again once a lock fires so
+	// an absent device is locked for once rather than once per tick.
+	armed bool
+}
+
+func (w *watcher) tick() {
+	// The ping happens even while override is on, so the bar keeps telling the
+	// truth about where the phone is. Override suppresses locking, not looking.
+	res := w.pinger.Ping()
+	if res.Success {
+		w.failures = 0
+		w.armed = true
+		w.seen = true
+	} else {
+		w.failures++
+	}
+
+	override := state.Override()
+	switch {
+	case override:
+		w.cancelPendingLock("override is on")
+	case res.Success:
+		w.cancelPendingLock("device is back")
+	default:
+		w.handleAway()
+	}
+
+	switch {
+	case res.Success && w.verbose:
+		log.Printf("present (%s)", res.Latency.Round(time.Millisecond))
+	case !res.Success && (w.verbose || w.failures == 1):
+		log.Printf("missed ping %d/%d: %v", w.failures, w.cfg.Ping.FailureThreshold, res.Err)
+	}
+
+	w.publish(res, override)
+}
+
+func (w *watcher) handleAway() {
+	if w.failures < w.cfg.Ping.FailureThreshold || !w.armed {
+		return
+	}
+	if w.lockAt.IsZero() {
+		w.lockAt = time.Now().Add(w.cfg.LockDelay.D())
+		log.Printf("device away after %d missed pings, locking in %s", w.failures, w.cfg.LockDelay)
+		return
+	}
+	if time.Now().Before(w.lockAt) {
+		return
+	}
+
+	w.lockAt = time.Time{}
+	w.armed = false
+	if w.dryRun {
+		log.Print("dry run: would lock the screen now")
+		return
+	}
+	if err := w.screen.Lock(); err != nil {
+		log.Printf("could not lock the screen: %v", err)
+		return
+	}
+	log.Print("screen locked")
+}
+
+func (w *watcher) cancelPendingLock(reason string) {
+	if w.lockAt.IsZero() {
+		return
+	}
+	w.lockAt = time.Time{}
+	log.Printf("pending lock cancelled: %s", reason)
+}
+
+func (w *watcher) publish(res bluetooth.Result, override bool) {
+	s := &state.State{
+		UpdatedAt:           time.Now(),
+		StaleAfter:          state.Duration(3 * w.cfg.Ping.Interval.D()),
+		DeviceMAC:           w.cfg.Device.MAC,
+		DeviceName:          w.cfg.Device.Name,
+		Present:             res.Success,
+		Seen:                w.seen,
+		Latency:             state.Duration(res.Latency),
+		ConsecutiveFailures: w.failures,
+		Override:            override,
+		LockAt:              w.lockAt,
+	}
+	if res.Err != nil {
+		s.LastError = res.Err.Error()
+	}
+	if locked, err := w.screen.IsLocked(); err == nil {
+		s.Locked = locked
+	} else if w.verbose {
+		log.Printf("could not read lock state: %v", err)
+	}
+
+	if err := state.Publish(s); err != nil {
+		log.Printf("could not publish state: %v", err)
 	}
 }

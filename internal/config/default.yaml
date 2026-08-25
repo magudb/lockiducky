@@ -1,0 +1,24 @@
+# LockiDucky configuration
+# Docs: https://github.com/magudb/lockiducky
+
+# The Bluetooth device whose presence keeps the screen unlocked.
+# Find its address with:  bluetoothctl devices
+device:
+  mac: ""
+  name: ""
+
+# L2CAP echo ("l2ping") behaviour.
+ping:
+  interval: 5s # how often to ping the device
+  timeout: 2s # per-ping timeout; must be less than interval
+  failure_threshold: 3 # consecutive failures before the device counts as away
+
+# How long the device may stay away before the screen locks.
+lock_delay: 30s
+
+# How to lock the screen. Leave empty to autodetect:
+#   omarchy-system-lock on Omarchy, otherwise loginctl.
+# `is_locked_command` must print something containing "true" or "yes" when locked.
+lock:
+  command: ""
+  is_locked_command: ""

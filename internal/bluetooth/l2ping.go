@@ -1,8 +1,19 @@
+// Package bluetooth detects a device's presence with L2CAP echo requests.
+//
+// This is what `l2ping` does: open a raw AF_BLUETOOTH socket, connect to the
+// remote address, send an L2CAP ECHO_REQUEST and wait for the ECHO_RESPONSE.
+// Unlike an RSSI scan it works against an iPhone, which does not advertise a
+// usable signal strength to Linux.
+//
+// The socket is raw, so the process needs CAP_NET_RAW:
+//
+//	sudo setcap cap_net_raw+ep /usr/local/bin/lockiducky
 package bluetooth
 
 import (
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,194 +23,162 @@ import (
 )
 
 const (
-	afBluetooth   = 31 // AF_BLUETOOTH
-	btprotoL2CAP  = 0  // BTPROTO_L2CAP
-	l2capEchoReq  = 0x08
-	l2capEchoRsp  = 0x09
+	afBluetooth  = 31 // AF_BLUETOOTH
+	btprotoL2CAP = 0  // BTPROTO_L2CAP
+
+	l2capEchoReq = 0x08
+	l2capEchoRsp = 0x09
+
 	defaultTimeout = 2 * time.Second
 )
 
-// PingResult holds the outcome of an L2CAP echo request.
-type PingResult struct {
+// ErrPermission is returned when the kernel refuses the raw socket, which
+// almost always means the binary is missing CAP_NET_RAW.
+var ErrPermission = errors.New("permission denied opening a raw Bluetooth socket " +
+	"(run: sudo setcap cap_net_raw+ep $(command -v lockiducky))")
+
+// Result is the outcome of a single echo request.
+type Result struct {
 	Success bool
 	Latency time.Duration
-	Error   error
+	Err     error
 }
 
-// L2Pinger sends L2CAP echo requests to a Bluetooth device for proximity detection.
-type L2Pinger struct {
+// Pinger sends L2CAP echo requests to one device.
+type Pinger struct {
 	mac     string
 	addr    [6]byte
 	timeout time.Duration
 }
 
-// sockaddrL2 matches Linux's struct sockaddr_l2.
+// sockaddrL2 mirrors Linux's struct sockaddr_l2.
 type sockaddrL2 struct {
 	Family   uint16
 	PSM      uint16
 	BDAddr   [6]byte
 	CID      uint16
 	AddrType uint8
-	_        [1]byte // padding
+	_        [1]byte // tail padding, so Sizeof matches the kernel's 14 bytes
 }
 
-// NewL2Pinger creates a new L2Pinger for the given MAC address.
-// The MAC is validated and parsed using the existing ValidateMAC and ParseMAC functions.
-func NewL2Pinger(mac string) (*L2Pinger, error) {
-	normalized := ParseMAC(mac)
-	if !ValidateMAC(normalized) {
-		return nil, fmt.Errorf("invalid MAC address: %s", mac)
-	}
-
+// NewPinger validates and normalises the MAC, and returns a Pinger for it.
+func NewPinger(mac string) (*Pinger, error) {
+	normalized := NormalizeMAC(mac)
 	addr, err := parseMACToBytes(normalized)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse MAC address: %w", err)
+		return nil, err
 	}
-
-	return &L2Pinger{
-		mac:     normalized,
-		addr:    addr,
-		timeout: defaultTimeout,
-	}, nil
+	return &Pinger{mac: normalized, addr: addr, timeout: defaultTimeout}, nil
 }
 
-// SetTimeout sets the timeout for ping operations.
-func (p *L2Pinger) SetTimeout(d time.Duration) {
-	p.timeout = d
-}
+// MAC returns the normalised address being pinged.
+func (p *Pinger) MAC() string { return p.mac }
 
-// Ping sends an L2CAP echo request to the remote device and returns the result.
-// Requires CAP_NET_RAW capability or root privileges.
-func (p *L2Pinger) Ping() PingResult {
-	// Create raw Bluetooth L2CAP socket
+// SetTimeout bounds a single Ping, including its retries.
+func (p *Pinger) SetTimeout(d time.Duration) { p.timeout = d }
+
+// Ping sends one echo request and waits for the matching response.
+func (p *Pinger) Ping() Result {
 	fd, err := unix.Socket(afBluetooth, unix.SOCK_RAW, btprotoL2CAP)
 	if err != nil {
-		return PingResult{Error: fmt.Errorf("failed to create socket: %w", err)}
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+			return Result{Err: ErrPermission}
+		}
+		return Result{Err: fmt.Errorf("open socket: %w", err)}
 	}
 	defer unix.Close(fd)
 
-	// Set send and receive timeouts
 	tv := unix.NsecToTimeval(p.timeout.Nanoseconds())
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
-		return PingResult{Error: fmt.Errorf("failed to set receive timeout: %w", err)}
+		return Result{Err: fmt.Errorf("set receive timeout: %w", err)}
 	}
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv); err != nil {
-		return PingResult{Error: fmt.Errorf("failed to set send timeout: %w", err)}
+		return Result{Err: fmt.Errorf("set send timeout: %w", err)}
 	}
 
-	// Bind to local adapter (all zeros = any adapter)
-	localAddr := sockaddrL2{
-		Family: afBluetooth,
-	}
-	localBytes := sockaddrToBytes(&localAddr)
-	if err := bind(fd, localBytes); err != nil {
-		return PingResult{Error: fmt.Errorf("failed to bind: %w", err)}
+	// An all-zero address binds to whichever adapter the kernel picks.
+	local := sockaddrL2{Family: afBluetooth}
+	if err := sockaddrCall(unix.SYS_BIND, fd, &local); err != nil {
+		return Result{Err: fmt.Errorf("bind: %w", err)}
 	}
 
-	// Connect to remote device
-	// BlueZ convention: MAC bytes are stored in reverse order in sockaddr_l2
-	remoteAddr := sockaddrL2{
-		Family: afBluetooth,
-	}
-	for i := range 6 {
-		remoteAddr.BDAddr[i] = p.addr[5-i]
-	}
-	remoteBytes := sockaddrToBytes(&remoteAddr)
-	if err := connect(fd, remoteBytes); err != nil {
-		return PingResult{Error: fmt.Errorf("failed to connect: %w", err)}
+	// BlueZ stores the address little-endian in sockaddr_l2.
+	remote := sockaddrL2{Family: afBluetooth}
+	for i := range remote.BDAddr {
+		remote.BDAddr[i] = p.addr[len(p.addr)-1-i]
 	}
 
-	// Build L2CAP echo request packet
-	// Header: opcode (1 byte) + identifier (1 byte) + length (2 bytes, little-endian)
+	start := time.Now()
+	if err := sockaddrCall(unix.SYS_CONNECT, fd, &remote); err != nil {
+		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+			return Result{Err: ErrPermission}
+		}
+		return Result{Err: fmt.Errorf("connect to %s: %w", p.mac, err)}
+	}
+
+	// L2CAP signalling header: opcode, identifier, little-endian payload length.
 	payload := []byte("lockiducky")
-	pktLen := 4 + len(payload)
-	pkt := make([]byte, pktLen)
-	pkt[0] = l2capEchoReq                                  // opcode
-	pkt[1] = 1                                              // identifier
-	binary.LittleEndian.PutUint16(pkt[2:4], uint16(len(payload))) // data length
+	pkt := make([]byte, 4+len(payload))
+	pkt[0] = l2capEchoReq
+	pkt[1] = 1
+	binary.LittleEndian.PutUint16(pkt[2:4], uint16(len(payload)))
 	copy(pkt[4:], payload)
 
-	// Send echo request and measure latency
-	start := time.Now()
 	if _, err := unix.Write(fd, pkt); err != nil {
-		return PingResult{Error: fmt.Errorf("failed to send echo request: %w", err)}
+		return Result{Err: fmt.Errorf("send echo request: %w", err)}
 	}
 
-	// Read responses, skipping L2CAP signaling packets from connection setup
-	// (e.g. Information Request/Response 0x0a/0x0b) until we get our echo response.
-	// Limit iterations to prevent unbounded spinning if we only get non-echo packets.
-	const maxReadAttempts = 10
+	// Connection setup leaves other signalling packets (information request and
+	// response, 0x0a/0x0b) queued ahead of our echo response, so read past them
+	// until the deadline rather than treating the first packet as the answer.
+	deadline := start.Add(p.timeout)
 	buf := make([]byte, 1024)
-	for range maxReadAttempts {
+	for time.Now().Before(deadline) {
 		n, err := unix.Read(fd, buf)
-		latency := time.Since(start)
 		if err != nil {
-			return PingResult{Error: fmt.Errorf("failed to read echo response: %w", err)}
+			return Result{Err: fmt.Errorf("read echo response: %w", err)}
 		}
-		if n < 1 {
-			continue
+		if n > 0 && buf[0] == l2capEchoRsp {
+			return Result{Success: true, Latency: time.Since(start)}
 		}
-		// Got our echo response
-		if buf[0] == l2capEchoRsp {
-			return PingResult{Success: true, Latency: latency}
-		}
-		// Skip other L2CAP signaling packets (info req/rsp, etc.)
 	}
-	return PingResult{Error: fmt.Errorf("no echo response after %d read attempts", maxReadAttempts)}
+	return Result{Err: fmt.Errorf("no echo response from %s within %s", p.mac, p.timeout)}
 }
 
-// parseMACToBytes converts a colon-separated MAC address string to a 6-byte array.
+// NormalizeMAC upper-cases the address and accepts dashes as separators.
+func NormalizeMAC(mac string) string {
+	return strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(mac), "-", ":"))
+}
+
+// ValidateMAC reports whether mac is a well-formed six-octet address.
+func ValidateMAC(mac string) bool {
+	_, err := parseMACToBytes(NormalizeMAC(mac))
+	return err == nil
+}
+
 func parseMACToBytes(mac string) ([6]byte, error) {
 	var addr [6]byte
 	parts := strings.Split(mac, ":")
-	if len(parts) != 6 {
-		return addr, fmt.Errorf("MAC address must have 6 octets, got %d", len(parts))
+	if len(parts) != len(addr) {
+		return addr, fmt.Errorf("invalid MAC address %q: want 6 octets, got %d", mac, len(parts))
 	}
 	for i, part := range parts {
+		if len(part) != 2 {
+			return addr, fmt.Errorf("invalid MAC address %q: octet %q is not two hex digits", mac, part)
+		}
 		b, err := hex.DecodeString(part)
 		if err != nil {
-			return addr, fmt.Errorf("invalid hex octet %q: %w", part, err)
-		}
-		if len(b) != 1 {
-			return addr, fmt.Errorf("octet %q decoded to %d bytes, expected 1", part, len(b))
+			return addr, fmt.Errorf("invalid MAC address %q: octet %q: %w", mac, part, err)
 		}
 		addr[i] = b[0]
 	}
 	return addr, nil
 }
 
-// sockaddrToBytes converts a sockaddrL2 struct to a raw byte slice for syscalls.
-// SAFETY: The returned slice aliases the struct's memory. The caller must ensure
-// the struct outlives the slice (i.e., the struct must not be garbage collected
-// while the slice is in use). In practice this is safe because we only pass the
-// slice to bind/connect syscalls within the same Ping() call where sa is stack-allocated.
-func sockaddrToBytes(sa *sockaddrL2) []byte {
-	size := unsafe.Sizeof(*sa)
-	return unsafe.Slice((*byte)(unsafe.Pointer(sa)), size)
-}
-
-// bind wraps the bind syscall with a raw sockaddr byte slice.
-func bind(fd int, sa []byte) error {
-	_, _, errno := unix.Syscall(
-		unix.SYS_BIND,
-		uintptr(fd),
-		uintptr(unsafe.Pointer(&sa[0])),
-		uintptr(len(sa)),
-	)
-	if errno != 0 {
-		return errno
-	}
-	return nil
-}
-
-// connect wraps the connect syscall with a raw sockaddr byte slice.
-func connect(fd int, sa []byte) error {
-	_, _, errno := unix.Syscall(
-		unix.SYS_CONNECT,
-		uintptr(fd),
-		uintptr(unsafe.Pointer(&sa[0])),
-		uintptr(len(sa)),
-	)
+// sockaddrCall issues bind/connect, which take a sockaddr the x/sys wrappers
+// cannot express for AF_BLUETOOTH.
+func sockaddrCall(trap uintptr, fd int, sa *sockaddrL2) error {
+	_, _, errno := unix.Syscall(trap, uintptr(fd), uintptr(unsafe.Pointer(sa)), unsafe.Sizeof(*sa))
 	if errno != 0 {
 		return errno
 	}

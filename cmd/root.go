@@ -1,73 +1,63 @@
+// Package cmd implements the lockiducky command line.
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
+
+	"lockiducky/internal/config"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/viper"
 )
 
-var cfgFile string
+// BuildInfo is stamped in at link time.
+type BuildInfo struct {
+	Version string
+	Commit  string
+	Date    string
+}
+
+var configPath string
 
 var rootCmd = &cobra.Command{
 	Use:   "lockiducky",
-	Short: "RSSI-based computer lock/unlock tool",
-	Long: `LockiDucky automatically locks and unlocks your computer based on the
-proximity of your iPhone using Bluetooth RSSI (Received Signal Strength Indicator).
+	Short: "Lock the screen when your phone walks away",
+	Long: `LockiDucky watches a Bluetooth device with L2CAP echo requests and locks
+the screen once the device stops answering. Coming back cancels a pending lock.
 
-The tool monitors your iPhone's Bluetooth signal strength and locks your computer
-when you move away, unlocking it when you return. Manual override is always available
-for situations when you forget your phone.`,
+It is built for Omarchy 4 (Hyprland + Quickshell), and falls back to logind
+elsewhere.`,
+	SilenceUsage: true,
 }
 
-func Execute() {
-	err := rootCmd.Execute()
-	if err != nil {
+// Execute runs the CLI.
+func Execute(info BuildInfo) {
+	rootCmd.Version = fmt.Sprintf("%s (commit %s, built %s)", info.Version, info.Commit, info.Date)
+	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
-
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is $HOME/.lockiducky.yaml)")
-	rootCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
+	rootCmd.PersistentFlags().StringVar(&configPath, "config", "",
+		"config file (default: $XDG_CONFIG_HOME/lockiducky/config.yaml)")
 }
 
-func initConfig() {
-	if cfgFile != "" {
-		viper.SetConfigFile(cfgFile)
+// loadConfig reads the config, turning "no config yet" into a directly
+// actionable message rather than a stack of wrapped errors.
+func loadConfig() (*config.Config, error) {
+	var (
+		cfg *config.Config
+		err error
+	)
+	if configPath != "" {
+		cfg, err = config.LoadFile(configPath)
 	} else {
-		home, err := os.UserHomeDir()
-		cobra.CheckErr(err)
-
-		// Try the standard config location first
-		configDir := filepath.Join(home, ".config", "lockiducky")
-		viper.AddConfigPath(configDir)
-
-		// Fallback paths
-		viper.AddConfigPath(home)
-		viper.AddConfigPath(".")
-		viper.AddConfigPath("./configs")
-
-		viper.SetConfigType("yaml")
-		viper.SetConfigName("config")
+		cfg, err = config.Load()
 	}
-
-	viper.AutomaticEnv()
-
-	if err := viper.ReadInConfig(); err != nil {
-		// Create default config if none exists
-		home, _ := os.UserHomeDir()
-		configDir := filepath.Join(home, ".config", "lockiducky")
-		configPath := filepath.Join(configDir, "config.yaml")
-
-		if _, err := os.Stat(configPath); os.IsNotExist(err) {
-			// Config directory exists but no config file, this is normal for first run
-		}
-	} else {
-		fmt.Fprintln(os.Stderr, "Using config file:", viper.ConfigFileUsed())
+	if errors.Is(err, config.ErrNotFound) {
+		return nil, fmt.Errorf("%w\nrun 'lockiducky init' to write one", err)
 	}
+	return cfg, err
 }
