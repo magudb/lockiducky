@@ -1,8 +1,12 @@
 [Unit]
 Description=LockiDucky - lock the screen when your phone walks away
 Documentation=https://github.com/magudb/lockiducky
+# Ordering only. WantedBy is default.target rather than graphical-session.target
+# because not every Hyprland setup activates the latter, and a unit that enables
+# cleanly but never starts is the worst outcome for something whose whole job is
+# to be running. The daemon needs neither Bluetooth nor a compositor to be up
+# already: it logs and retries.
 After=bluetooth.target graphical-session.target
-PartOf=graphical-session.target
 
 [Service]
 Type=simple
@@ -11,4 +15,4 @@ Restart=always
 RestartSec=5
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=default.target
