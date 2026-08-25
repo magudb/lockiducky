@@ -1,144 +1,17 @@
-# LockiDucky .gitignore
+# Build output
+/build/
+/dist/
+/lockiducky
 
-# Binaries for programs and plugins
-*.exe
-*.exe~
-*.dll
-*.so
-*.dylib
-lockiducky
-lockiducky-*
-
-# Test binary, built with `go test -c`
+# Test and coverage output
 *.test
-
-# Output of the go coverage tool, specifically when used with LiteIDE
-*.out
-
-# Dependency directories (remove the comment below to include it)
-vendor/
-
-# Go workspace file
-go.work
-
-# Build directory
-build/
-dist/
-
-# Coverage reports
 coverage.out
 coverage.html
-coverage.txt
-coverage.xml
 
-# IDE and editor files
+# Editor and tool state
 .vscode/
 .idea/
+.serena/
+.claude/
 *.swp
-*.swo
 *~
-.DS_Store
-Thumbs.db
-
-# OS generated files
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
-
-# Local configuration files (keep template)
-config.yaml
-*.local.yaml
-
-# Log files
-*.log
-logs/
-
-# Temporary files
-tmp/
-temp/
-*.tmp
-
-# GoReleaser
-dist/
-*.tar.gz
-*.zip
-checksums.txt
-
-# Docker
-.dockerignore
-
-# Environment files
-.env
-.env.local
-.env.production
-.env.test
-
-# Secrets and keys
-*.pem
-*.key
-*.p12
-*.pfx
-secrets.yaml
-credentials.json
-
-# Test artifacts
-testdata/output/
-
-# Database files
-*.db
-*.sqlite
-*.sqlite3
-
-# Cache directories
-.cache/
-go.sum.cache
-
-# Profiling data
-*.prof
-*.trace
-
-# Benchmarking results
-*.bench
-
-# Air live reload
-.air.toml
-
-# Development tools
-.tools/
-
-# Pre-commit
-.secrets.baseline
-
-# Documentation build artifacts
-docs/_build/
-site/
-
-# Local development overrides
-docker-compose.override.yml
-.local/
-
-# MacOS
-.AppleDouble
-.LSOverride
-Icon
-
-# Windows
-Desktop.ini
-$RECYCLE.BIN/
-*.cab
-*.msi
-*.msix
-*.msm
-*.msp
-*.lnk
-
-# Linux
-*~
-.fuse_hidden*
-.directory
-.Trash-*
-.nfs*

@@ -1,0 +1,14 @@
+[Unit]
+Description=LockiDucky - lock the screen when your phone walks away
+Documentation=https://github.com/magudb/lockiducky
+After=bluetooth.target graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lockiducky daemon
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

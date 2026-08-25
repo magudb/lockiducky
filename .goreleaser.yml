@@ -1,282 +1,37 @@
 version: 2
 
-project_name: lockiducky
-
-env:
-  - CGO_ENABLED=0
-
-before:
-  hooks:
-    - go mod tidy
-    - go generate ./...
-    - go test ./...
-
+# LockiDucky opens a raw AF_BLUETOOTH socket and drives a Linux screen locker,
+# so Linux is the only target that can work.
 builds:
-  - id: lockiducky
-    main: .
-    binary: lockiducky
-    env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - darwin
-      - windows
-      - freebsd
-    goarch:
-      - amd64
-      - arm64
-      - arm
-    goarm:
-      - 6
-      - 7
-    ignore:
-      - goos: windows
-        goarch: arm
-      - goos: windows
-        goarch: arm64
-      - goos: freebsd
-        goarch: arm
-      - goos: freebsd
-        goarch: arm64
+  - env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
     ldflags:
       - -s -w
-      - -X main.version={{.Version}}
-      - -X main.commit={{.Commit}}
-      - -X main.date={{.Date}}
-      - -X main.builtBy=goreleaser
+      - -X main.version={{ .Version }}
+      - -X main.commit={{ .Commit }}
+      - -X main.date={{ .Date }}
 
 archives:
-  - id: lockiducky
-    builds:
-      - lockiducky
-    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}"
-    format: tar.gz
-    format_overrides:
-      - goos: windows
-        format: zip
+  - formats: [tar.gz]
     files:
       - README.md
-      - LICENSE*
-      - CHANGELOG*
-      - configs/default.yaml
-      - scripts/install.sh
-      - scripts/waybar-widget.sh
-    wrap_in_directory: true
-
-nfpms:
-  - id: lockiducky
-    builds:
-      - lockiducky
-    package_name: lockiducky
-    vendor: LockiDucky
-    homepage: https://github.com/user/lockiducky
-    maintainer: LockiDucky Maintainers <maintainers@lockiducky.dev>
-    description: |-
-      RSSI-based computer lock/unlock tool using iPhone proximity detection.
-      LockiDucky automatically locks and unlocks your computer based on your iPhone's
-      Bluetooth signal strength. Manual override is always available.
-    license: MIT
-    formats:
-      - deb
-      - rpm
-      - apk
-    dependencies:
-      - bluez
-    recommends:
-      - systemd
-    suggests:
-      - waybar
-    contents:
-      - src: configs/default.yaml
-        dst: /etc/lockiducky/config.yaml
-        type: config
-      - src: scripts/install.sh
-        dst: /usr/share/lockiducky/install.sh
-        file_info:
-          mode: 0755
-      - src: scripts/waybar-widget.sh
-        dst: /usr/share/lockiducky/waybar-widget.sh
-        file_info:
-          mode: 0755
-    scripts:
-      postinstall: |
-        #!/bin/bash
-        echo "LockiDucky installed successfully!"
-        echo "Run 'lockiducky config' to set up your device."
-        echo "See /usr/share/lockiducky/ for additional scripts."
-      postremove: |
-        #!/bin/bash
-        echo "LockiDucky removed. Configuration files preserved in ~/.config/lockiducky/"
-
-brews:
-  - name: lockiducky
-    repository:
-      owner: "{{ .Env.GITHUB_REPOSITORY_OWNER }}"
-      name: homebrew-tap
-    description: "RSSI-based computer lock/unlock tool using iPhone proximity detection"
-    homepage: "https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky"
-    folder: Formula
-    dependencies:
-      - name: bluez
-        type: optional
-    install: |
-      bin.install "lockiducky"
-      (etc/"lockiducky").mkpath
-      etc.install "configs/default.yaml" => "lockiducky/config.yaml" if build.stable?
-    test: |
-      system "#{bin}/lockiducky", "--help"
-
-dockers:
-  - id: lockiducky
-    image_templates:
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Version }}-amd64"
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:latest-amd64"
-    use: buildx
-    build_flag_templates:
-      - "--pull"
-      - "--label=org.opencontainers.image.created={{.Date}}"
-      - "--label=org.opencontainers.image.title={{.ProjectName}}"
-      - "--label=org.opencontainers.image.revision={{.FullCommit}}"
-      - "--label=org.opencontainers.image.version={{.Version}}"
-      - "--label=org.opencontainers.image.source={{.GitURL}}"
-      - "--platform=linux/amd64"
-    dockerfile: |
-      FROM alpine:latest
-      RUN apk --no-cache add ca-certificates bluez
-      WORKDIR /root/
-      COPY lockiducky .
-      COPY configs/default.yaml /etc/lockiducky/config.yaml
-      CMD ["./lockiducky"]
-
-  - id: lockiducky-arm64
-    image_templates:
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Version }}-arm64"
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:latest-arm64"
-    use: buildx
-    build_flag_templates:
-      - "--pull"
-      - "--label=org.opencontainers.image.created={{.Date}}"
-      - "--label=org.opencontainers.image.title={{.ProjectName}}"
-      - "--label=org.opencontainers.image.revision={{.FullCommit}}"
-      - "--label=org.opencontainers.image.version={{.Version}}"
-      - "--label=org.opencontainers.image.source={{.GitURL}}"
-      - "--platform=linux/arm64"
-    dockerfile: |
-      FROM alpine:latest
-      RUN apk --no-cache add ca-certificates bluez
-      WORKDIR /root/
-      COPY lockiducky .
-      COPY configs/default.yaml /etc/lockiducky/config.yaml
-      CMD ["./lockiducky"]
-
-docker_manifests:
-  - name_template: "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Version }}"
-    image_templates:
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Version }}-amd64"
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Version }}-arm64"
-  - name_template: "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:latest"
-    image_templates:
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:latest-amd64"
-      - "ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:latest-arm64"
+      - LICENSE
+      - packaging/lockiducky.service
 
 checksum:
-  name_template: 'checksums.txt'
-  algorithm: sha256
-
-snapshot:
-  name_template: "{{ incpatch .Version }}-next"
+  name_template: checksums.txt
 
 changelog:
-  sort: asc
   use: github
   filters:
-    exclude:
-      - '^docs:'
-      - '^test:'
-      - '^ci:'
-      - '^chore:'
-      - '^style:'
-      - '^refactor:'
-      - '^build:'
-      - '^perf:'
-      - Merge pull request
-      - Merge branch
-  groups:
-    - title: 'New Features'
-      regexp: '^.*?feat(\(.+\))??!?:.+$'
-      order: 0
-    - title: 'Bug Fixes'
-      regexp: '^.*?fix(\(.+\))??!?:.+$'
-      order: 1
-    - title: 'Performance Improvements'
-      regexp: '^.*?perf(\(.+\))??!?:.+$'
-      order: 2
-    - title: 'Dependencies'
-      regexp: '^.*?deps(\(.+\))??!?:.+$'
-      order: 3
-    - title: Other
-      order: 999
+    exclude: ['^docs:', '^test:', '^chore:']
 
 release:
-  github:
-    owner: "{{ .Env.GITHUB_REPOSITORY_OWNER }}"
-    name: lockiducky
-  name_template: "Release {{ .Tag }}"
-  mode: replace
-  draft: false
-  prerelease: auto
-  header: |
-    ## LockiDucky {{ .Tag }}
-
-    **Full Changelog**: https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky/compare/{{ .PreviousTag }}...{{ .Tag }}
-
-    ### Installation
-
-    #### Binary Download
-    Download the appropriate binary for your system from the assets below.
-
-    #### Package Managers
-    ```bash
-    # Debian/Ubuntu
-    wget {{ .ArtifactURL }}/lockiducky_{{ .Version }}_linux_amd64.deb
-    sudo dpkg -i lockiducky_{{ .Version }}_linux_amd64.deb
-
-    # RPM-based (CentOS/RHEL/Fedora)
-    wget {{ .ArtifactURL }}/lockiducky_{{ .Version }}_linux_amd64.rpm
-    sudo rpm -i lockiducky_{{ .Version }}_linux_amd64.rpm
-
-    # Homebrew (macOS)
-    brew install {{ .Env.GITHUB_REPOSITORY_OWNER }}/tap/lockiducky
-    ```
-
-    #### Docker
-    ```bash
-    docker pull ghcr.io/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky:{{ .Tag }}
-    ```
-
-    ### Usage
-    ```bash
-    # Configuration
-    lockiducky config
-
-    # Start daemon
-    lockiducky daemon --verbose
-
-    # Check status
-    lockiducky status
-    ```
-
   footer: |
-    **Full documentation**: https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky#readme
+    The binary needs `CAP_NET_RAW` to open a Bluetooth socket:
 
-    ### Support
-    - 🐛 [Report bugs](https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky/issues)
-    - 💡 [Request features](https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky/issues)
-    - 📖 [Read documentation](https://github.com/{{ .Env.GITHUB_REPOSITORY_OWNER }}/lockiducky#readme)
-
-    ---
-    🦆 **Built with [GoReleaser](https://goreleaser.com/)**
-
-milestones:
-  - close: true
-    fail_on_error: false
+    ```
+    sudo install -Dm755 lockiducky /usr/local/bin/lockiducky
+    sudo setcap cap_net_raw+ep /usr/local/bin/lockiducky
+    ```
