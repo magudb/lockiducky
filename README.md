@@ -1,204 +1,286 @@
 # 🦆 LockiDucky
 
-RSSI-based computer lock/unlock tool using iPhone proximity detection.
+**Locks your screen when your phone walks away.**
 
-LockiDucky automatically locks and unlocks your computer based on your iPhone's Bluetooth signal strength (RSSI). When you walk away, your computer locks. When you return, it unlocks. Manual override is always available for situations when you forget your phone.
+LockiDucky pings a Bluetooth device you carry — a phone, a watch, earbuds — with
+L2CAP echo requests. While it answers, nothing happens. When it stops answering
+for long enough, the screen locks. Walking back cancels a pending lock.
 
-## ✨ Features
+Built for [Omarchy 4](https://omarchy.org) (Hyprland + Quickshell), with a logind
+fallback for everything else.
 
-- **Automatic Lock/Unlock**: Based on iPhone proximity using Bluetooth RSSI
-- **Manual Override**: Always possible to override automatic behavior
-- **TUI Configuration**: Beautiful terminal interface built with BubbleTea and Lipgloss
-- **Waybar Integration**: Custom widget for status display
-- **Cross-Platform**: Supports multiple Linux screen locking methods
-- **Configurable Thresholds**: Customize lock/unlock distances
-- **Hysteresis**: Prevents rapid lock/unlock cycling
-- **Security Features**: PIN protection and trusted network support
+[![CI](https://github.com/magudb/lockiducky/actions/workflows/ci.yml/badge.svg)](https://github.com/magudb/lockiducky/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## 🚀 Quick Start
+```
+$ lockiducky status
+Device:   iPhone (00:00:5E:00:53:01)
+Presence: present (18ms)
+Screen:   unlocked
+```
 
-### Installation
+## Why echo requests and not signal strength
+
+The obvious design is to watch RSSI and lock when the signal gets weak. That does
+not work with an iPhone on Linux: it uses a randomised address and does not
+advertise a usable signal strength to a `bluetoothctl` scan, so the reading is
+either missing or meaningless.
+
+An L2CAP echo request — the thing `l2ping` sends — is a yes/no question to a
+specific address, and a paired iPhone answers it in 10–40 ms. Presence is a much
+sturdier signal than distance, and the whole design follows from that: LockiDucky
+counts consecutive unanswered pings, not decibels.
+
+## Requirements
+
+- Linux with Bluetooth and a device paired to this machine
+- `CAP_NET_RAW`, because L2CAP echo needs a raw socket (`make install` sets it)
+- Go 1.25+ to build from source
+- Omarchy 4 for the bar widget and the tested lock path; elsewhere LockiDucky
+  falls back to `loginctl`
+
+## Install
 
 ```bash
-# Clone and build
-git clone <repository-url>
+git clone https://github.com/magudb/lockiducky.git
 cd lockiducky
-make install
+make install        # builds, installs to /usr/local/bin, grants CAP_NET_RAW
 ```
 
-**✨ New bluetoothctl implementation** - No special permissions required! See the [Bluetooth Setup Guide](BLUETOOTH_SETUP.md) for details.
+Or grab a binary from [Releases](https://github.com/magudb/lockiducky/releases)
+and grant the capability yourself:
 
-### Initial Setup
-
-1. **Configure your iPhone**:
-   ```bash
-   lockiducky config
-   ```
-
-2. **Check system requirements**:
-   ```bash
-   lockiducky check-permissions
-   ```
-
-3. **Test the setup**:
-   ```bash
-   lockiducky status
-   ```
-
-4. **Start the daemon**:
-   ```bash
-   systemctl --user start lockiducky.service
-   systemctl --user enable lockiducky.service
-   ```
-
-## 📋 Commands
-
-### Core Commands
-
-- `lockiducky daemon` - Run background service
-- `lockiducky config` - Launch TUI configuration
-- `lockiducky status` - Show current status
-- `lockiducky pair` - Discover and pair devices
-
-### Manual Controls
-
-- `lockiducky lock` - Manually lock screen
-- `lockiducky unlock` - Manually unlock with override
-- `lockiducky override` - Toggle manual override mode
-
-## ⚙️ Configuration
-
-Configuration is stored in `~/.config/lockiducky/config.yaml`:
-
-```yaml
-device:
-  mac: "AA:BB:CC:DD:EE:FF"  # Your iPhone's MAC address
-  name: "John's iPhone"
-
-thresholds:
-  unlock_rssi: -60  # Stronger signal (closer)
-  lock_rssi: -80    # Weaker signal (further)
-  hysteresis: 5     # Prevent rapid changes
-
-timings:
-  scan_interval: 2s
-  lock_delay: 30s   # Grace period before locking
-  unlock_delay: 2s
-
-security:
-  require_pin: false
-  pin: ""
-  trusted_networks: []
-
-manual_override: false
-log_level: "info"
+```bash
+sudo install -Dm755 lockiducky /usr/local/bin/lockiducky
+sudo setcap cap_net_raw+ep /usr/local/bin/lockiducky
 ```
 
-## 🎨 Waybar Integration
+## Set up
 
-Add to your Waybar configuration:
+**1. Pair the device** you want to be tracked by, and note its address:
+
+```bash
+bluetoothctl devices
+```
+
+**2. Write a config and point it at that address:**
+
+```bash
+lockiducky init                      # writes ~/.config/lockiducky/config.yaml
+$EDITOR ~/.config/lockiducky/config.yaml
+```
+
+**3. Check that it answers:**
+
+```bash
+lockiducky ping -c 3
+```
+
+```
+Lock method: omarchy
+00:00:5E:00:53:01: response in 18ms
+00:00:5E:00:53:01: response in 22ms
+00:00:5E:00:53:01: response in 15ms
+```
+
+If you get `permission denied opening a raw Bluetooth socket`, the binary is
+missing `CAP_NET_RAW` — rerun `make install`.
+
+**4. Run it as a user service:**
+
+```bash
+make service                              # installs and enables the unit
+journalctl --user -u lockiducky -f        # watch it work
+```
+
+## The Omarchy 4 bar widget
+
+Omarchy 4's bar is Quickshell, and it reads a *command module* — a program it runs
+on an interval whose JSON it renders. `lockiducky status --bar` prints exactly
+that.
+
+Add this entry to `bar.layout.right` in `~/.config/omarchy/shell.json`:
 
 ```json
 {
-    "lockiducky": {
-        "format": "{}",
-        "return-type": "json",
-        "exec": "lockiducky status --waybar",
-        "interval": 2,
-        "on-click": "lockiducky override",
-        "on-click-right": "lockiducky config",
-        "tooltip": true
-    }
+  "id": "lockiducky",
+  "type": "command",
+  "exec": "lockiducky status --bar",
+  "interval": 5,
+  "onClick": "lockiducky override"
 }
 ```
 
-CSS styling available in `~/.config/lockiducky/waybar-widget.sh`.
+Two things about that file are worth knowing before you edit it:
 
-## 🔧 System Requirements
+- **It replaces the defaults wholesale.** Omarchy does not deep-merge, so a
+  hand-written `shell.json` needs the full bar layout, not just your addition. If
+  you do not have one yet, start from `$OMARCHY_PATH/config/omarchy/shell.json`.
+- **It must contain `"version": 1`** or Omarchy silently ignores it and uses the
+  defaults.
 
-### Required
+Saving the file applies it immediately — the shell watches it, so there is
+nothing to restart.
 
-- Linux (systemd preferred)
-- Bluetooth adapter
-- Go 1.20+ (for building)
+The widget shows presence as an icon and everything else in the tooltip:
 
-### Screen Lockers (one of)
+| Icon | Meaning |
+|:----:|---------|
+| 󰌆 | Device nearby |
+| 󰌾 | Device away — a lock is pending or has happened |
+| 󰏤 | Automatic locking paused (click to resume) |
+| 󰌿 | Daemon not running, or it has had no answer from the device yet |
 
-- `loginctl` (systemd)
-- `gnome-screensaver-command`
-- `xdg-screensaver`
-- `i3lock`
-- `xscreensaver`
+Clicking pauses and resumes automatic locking, which is the escape hatch for the
+day you leave your phone on your desk at home.
 
-### Optional
+The question-mark icon is worth paying attention to: until the device answers
+once, the daemon will not lock anything, so a wrong address or a binary that lost
+`CAP_NET_RAW` shows up in the bar instead of failing silently. The tooltip says
+which.
 
-- Waybar (for widget integration)
-- systemd (for service management)
+<details>
+<summary>Waybar (Omarchy 3 and other setups)</summary>
 
-## 🛡️ Security Considerations
+The JSON is Waybar's format, so a Waybar custom module works too:
 
-- **Programmatic Unlock**: Most screen lockers don't support programmatic unlock for security reasons. LockiDucky works best with systemd's `loginctl`.
-- **Manual Override**: Always available as a safety mechanism.
-- **PIN Protection**: Optional PIN requirement for manual unlock.
-- **Trusted Networks**: Disable locking when connected to trusted WiFi networks.
-
-## 📱 iPhone Setup
-
-1. Ensure Bluetooth is enabled on your iPhone
-2. Make your iPhone discoverable (Settings → Bluetooth)
-3. Use `lockiducky pair` to find and select your device
-4. Note: Your iPhone's MAC address may be randomized; this is normal
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**"No target device configured"**
-```bash
-lockiducky config  # Set up your iPhone
+```jsonc
+"custom/lockiducky": {
+  "return-type": "json",
+  "format": "{}",
+  "exec": "lockiducky status --bar",
+  "interval": 5,
+  "on-click": "lockiducky override",
+  "tooltip": true
+}
 ```
 
-**"Device not found"**
-- Ensure iPhone Bluetooth is on
-- Check if MAC address is correct
-- Try re-pairing the device
+Waybar applies the `class` values as CSS classes, so you can colour the states:
 
-**"Permission denied" (Bluetooth)**
-```bash
-sudo usermod -a -G bluetooth $USER  # Add user to bluetooth group
-# Log out and back in
+```css
+#custom-lockiducky.present { color: #8bc34a; } /* device nearby      */
+#custom-lockiducky.away    { color: #e06c75; } /* device gone        */
+#custom-lockiducky.paused  { color: #e5c07b; } /* locking paused     */
+#custom-lockiducky.unseen  { color: #e5c07b; } /* no answer yet      */
+#custom-lockiducky.stopped { color: #6a7a71; } /* daemon not running */
 ```
 
-**Service won't start**
-```bash
-systemctl --user status lockiducky.service  # Check service status
-journalctl --user -u lockiducky.service     # Check logs
+Quickshell ignores those classes — it only reacts to `active`, which LockiDucky
+emits alongside them for the states worth an accent — so one output serves both.
+
+</details>
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `lockiducky daemon` | Watch the device and lock when it leaves. `--verbose` logs every ping, `--dry-run` never actually locks |
+| `lockiducky status` | What the daemon currently sees. `--json` for the raw state, `--bar` for one line of bar JSON |
+| `lockiducky ping [mac]` | Send one echo request. The fastest way to check an address and the capability |
+| `lockiducky override` | Pause or resume automatic locking. `--on` / `--off` to be explicit |
+| `lockiducky lock` | Lock the screen now |
+| `lockiducky init` | Write the annotated config file |
+
+## Configuration
+
+`~/.config/lockiducky/config.yaml`. LockiDucky only ever reads it, so your
+comments survive.
+
+```yaml
+device:
+  mac: "00:00:5E:00:53:01"
+  name: "iPhone"
+
+ping:
+  interval: 5s          # how often to ping
+  timeout: 2s           # per-ping timeout; must be less than interval
+  failure_threshold: 3  # consecutive misses before the device counts as away
+
+lock_delay: 30s         # grace period between "away" and locking
+
+lock:
+  command: ""           # empty autodetects: omarchy-system-lock, else loginctl
+  is_locked_command: "" # must print "true" or "yes" when locked
 ```
 
-### Debug Mode
+With the defaults, that is three missed pings five seconds apart and then a 30
+second grace period — roughly 40 seconds between walking out of range and the
+screen locking. A typo in a key name is an error rather than a silent default:
+the config is validated on load.
 
-Run with verbose logging:
+## How it works
+
+The daemon is the only process that opens a Bluetooth socket. Every interval it
+sends one echo request and writes what it saw to
+`$XDG_RUNTIME_DIR/lockiducky/state.json`. `lockiducky status` and the bar widget
+read that file, so polling the bar every few seconds costs nothing, needs no
+capability, and never wakes your phone a second time.
+
+Once `failure_threshold` pings in a row go unanswered, the daemon sets a lock
+deadline `lock_delay` in the future. Any answered ping before then clears it. When
+the deadline passes, it locks once and disarms until the device is seen again.
+
+Override lives in `~/.local/state/lockiducky/override` rather than in the config,
+so toggling it from a bar click never rewrites your config file, and the daemon
+picks it up on its next tick without a restart.
+
+## What it deliberately does not do
+
+**It does not unlock.** Omarchy 4's lock screen is a Quickshell
+`ext-session-lock` surface gated on PAM, with no IPC to open it — and it does not
+implement the logind lock protocol either, so `loginctl unlock-session` has
+nothing to talk to. There is no honest way to unlock a locked Omarchy 4 session
+from a Bluetooth ping, so LockiDucky does not pretend to. Coming back in time
+cancels a pending lock; after that, you authenticate.
+
+**It does not keep your screen awake.** Deciding when an idle screen sleeps is
+your idle daemon's job, and fighting it from here only produces surprises.
+
+**It is not a security boundary.** Bluetooth presence is spoofable and a paired
+device that is merely nearby is enough. Treat it as a convenience that makes you
+lock more often than you otherwise would, not as authentication.
+
+## Troubleshooting
+
+**`permission denied opening a raw Bluetooth socket`** — the binary lost
+`CAP_NET_RAW`. Any reinstall or upgrade drops it:
+`sudo setcap cap_net_raw+ep $(command -v lockiducky)`.
+
+**`connect to …: connection refused` or timeouts** — the device is out of range,
+its Bluetooth is off, or it was never paired. Pair and trust it in
+`bluetoothctl`, then retry `lockiducky ping`.
+
+**Bar widget shows 󰌿** — the daemon is not publishing.
+`systemctl --user status lockiducky` and `journalctl --user -u lockiducky`.
+
+**Nothing happens when the device leaves** — check `lockiducky status` for an
+override you forgot, then run `lockiducky daemon --verbose --dry-run` in a
+terminal and watch the decisions.
+
+**It locks while the phone is right there** — an iPhone drops the Bluetooth link
+when it has nothing to say. Raise `failure_threshold`, or `lock_delay`, or both.
+
+## Development
+
 ```bash
-lockiducky daemon --verbose
+make check     # formatting, vet, race tests, cross-arch build — what CI runs
+make test      # just the tests
+make build     # ./build/lockiducky
 ```
 
-## 🤝 Contributing
+The tree is small on purpose:
 
-Contributions welcome! Please read our contributing guidelines and submit pull requests.
+```
+cmd/                 one file per subcommand
+internal/bluetooth/  the L2CAP echo socket
+internal/config/     YAML config and its embedded template
+internal/locker/     locking, as two shell commands
+internal/state/      what the daemon publishes, and the override flag
+internal/bar/        the bar widget payload
+```
 
-## 📄 License
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-MIT License - see LICENSE file for details.
+## License
 
-## 🙏 Acknowledgments
-
-Built with:
-- [Cobra](https://github.com/spf13/cobra) - CLI framework
-- [BubbleTea](https://github.com/charmbracelet/bubbletea) - TUI framework
-- [Lipgloss](https://github.com/charmbracelet/lipgloss) - TUI styling
-- [go-ble](https://github.com/go-ble/ble) - Bluetooth Low Energy
-- [Viper](https://github.com/spf13/viper) - Configuration management
-
----
-
-*LockiDucky - Because forgetting to lock your computer shouldn't be a security risk! 🦆*
+MIT — see [LICENSE](LICENSE).

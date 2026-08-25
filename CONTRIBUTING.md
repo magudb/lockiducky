@@ -1,256 +1,60 @@
-# Contributing to LockiDucky
+# Contributing
 
-Thank you for your interest in contributing to LockiDucky! This document provides guidelines and information for contributors.
+Thanks for taking a look. LockiDucky is small on purpose — please help keep it
+that way.
 
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Go 1.22 or later
-- Git
-- Make (optional, for convenience)
-- Docker (optional, for containerized development)
-
-### Development Setup
-
-1. **Fork and clone the repository**
-   ```bash
-   git clone https://github.com/your-username/lockiducky.git
-   cd lockiducky
-   ```
-
-2. **Set up development environment**
-   ```bash
-   make setup-dev
-   ```
-
-3. **Install pre-commit hooks** (recommended)
-   ```bash
-   pip install pre-commit
-   pre-commit install
-   ```
-
-4. **Build and test**
-   ```bash
-   make ci
-   ```
-
-## 📋 Development Workflow
-
-### Code Style and Quality
-
-We maintain high code quality standards:
-
-- **Formatting**: Code must be formatted with `gofmt`
-- **Linting**: All code must pass `golangci-lint`
-- **Testing**: Maintain test coverage for new features
-- **Documentation**: Update documentation for user-facing changes
-
-### Available Make Targets
+## Getting set up
 
 ```bash
-# Development
-make build         # Build the binary
-make test          # Run tests
-make coverage      # Generate coverage report
-make fmt           # Format code
-make lint          # Run linter
-make vet           # Run go vet
-make ci            # Run full CI pipeline
-
-# Development environment
-make setup-dev     # Set up development tools
-make run           # Build and run application
-make run-daemon    # Run daemon with verbose logging
-make run-config    # Launch configuration TUI
-
-# Quality checks
-make security      # Run security scan
-make pre-commit    # Run pre-commit checks
-
-# Release
-make release-test  # Test release build
+git clone https://github.com/magudb/lockiducky.git
+cd lockiducky
+make check
 ```
 
-### Testing
+You need Go 1.25+. `make check` runs everything CI runs: formatting, `go vet`,
+the race-enabled tests, and a build for linux/amd64 and linux/arm64.
 
-#### Unit Tests
+To try your build against a real device you also need the capability, since
+L2CAP echo uses a raw socket:
+
 ```bash
-make test
+make build
+sudo setcap cap_net_raw+ep build/lockiducky
+./build/lockiducky ping -c 3
 ```
 
-#### Integration Tests
+`lockiducky daemon --verbose --dry-run` is the safest way to watch the state
+machine make decisions without it locking your screen.
+
+## What good changes look like
+
+- **Deleting is a contribution.** This project has already been through one round
+  of cutting features that did not work; more is welcome.
+- **No new dependencies without a strong reason.** The whole tree is Cobra, a
+  YAML parser, and `golang.org/x/sys`. Keeping it that way is a feature.
+- **Tests for anything with logic.** The pure parts — config parsing, the bar
+  payload, the state file, MAC handling — are all covered and easy to extend.
+  Anything that needs a real Bluetooth adapter is not worth mocking.
+- **Do not put a real device address in the repo.** Test addresses come from the
+  RFC 7042 documentation range, `00:00:5E:00:53:xx`. A Bluetooth address is a
+  stable identifier for hardware someone carries around.
+- **`gofmt -s`**, which `make fmt` applies.
+
+## Commits and pull requests
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org)
+(`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`) because the release notes are
+generated from them.
+
+Before opening a PR, run `make check` and say in the description what you tested
+on real hardware — the parts that talk to Bluetooth and to a screen locker cannot
+be covered in CI.
+
+## Releasing
+
+Tag and push; GoReleaser does the rest.
+
 ```bash
-# Run with specific flags
-go test -v -race -tags=integration ./...
+git tag -a v0.2.0 -m "v0.2.0"
+git push origin v0.2.0
 ```
-
-#### Manual Testing
-```bash
-# Test basic functionality
-make run-config
-
-# Test daemon (requires Bluetooth)
-make run-daemon
-```
-
-### Code Organization
-
-```
-lockiducky/
-├── cmd/                    # CLI commands
-├── internal/
-│   ├── bluetooth/         # Bluetooth functionality
-│   ├── config/           # Configuration management
-│   ├── locker/           # Screen locking
-│   ├── tui/              # Terminal UI
-│   └── waybar/           # Waybar integration
-├── configs/              # Configuration files
-└── scripts/              # Utility scripts
-```
-
-## 🐛 Bug Reports
-
-When reporting bugs, please include:
-
-1. **Environment information**
-   - Operating system and version
-   - Go version (`go version`)
-   - LockiDucky version (`lockiducky --version`)
-
-2. **Steps to reproduce**
-   - Clear, step-by-step instructions
-   - Expected vs actual behavior
-
-3. **Relevant logs**
-   ```bash
-   lockiducky daemon --verbose
-   ```
-
-4. **Configuration** (sanitized)
-   - Remove any sensitive information
-
-## ✨ Feature Requests
-
-For feature requests:
-
-1. **Check existing issues** first
-2. **Describe the use case** clearly
-3. **Explain the proposed solution**
-4. **Consider implementation complexity**
-
-## 🔄 Pull Request Process
-
-### Before Submitting
-
-1. **Create an issue** for discussion (for larger changes)
-2. **Fork the repository** and create a feature branch
-3. **Write tests** for new functionality
-4. **Update documentation** as needed
-5. **Run the full CI pipeline** locally
-
-### PR Guidelines
-
-1. **Clear title and description**
-   - Use conventional commit format
-   - Explain what and why, not just how
-
-2. **Small, focused changes**
-   - One feature/fix per PR
-   - Keep PRs reviewable (< 400 lines when possible)
-
-3. **Tests and documentation**
-   - Include tests for new features
-   - Update relevant documentation
-   - Ensure CI passes
-
-4. **Code quality**
-   - Follow existing code style
-   - Add appropriate comments
-   - Handle errors properly
-
-### Commit Convention
-
-We use [Conventional Commits](https://www.conventionalcommits.org/):
-
-```
-feat: add iPhone device pairing
-fix: resolve RSSI calculation bug
-docs: update installation instructions
-test: add Bluetooth scanner tests
-refactor: simplify TUI navigation logic
-style: format code with gofmt
-ci: update GitHub Actions workflow
-chore: update dependencies
-```
-
-### Review Process
-
-1. **Automated checks** must pass
-2. **Code review** by maintainers
-3. **Testing** on target platforms
-4. **Documentation review** (if applicable)
-
-## 🏗️ Architecture Guidelines
-
-### Design Principles
-
-- **Modularity**: Keep components loosely coupled
-- **Testability**: Write testable code with clear interfaces
-- **Security**: Never compromise on security features
-- **Performance**: Efficient resource usage
-- **User Experience**: Prioritize usability
-
-### Bluetooth Implementation
-
-- Use `go-ble` library consistently
-- Handle connection errors gracefully
-- Implement proper RSSI smoothing
-- Respect system Bluetooth policies
-
-### TUI Development
-
-- Use BubbleTea patterns consistently
-- Maintain responsive interfaces
-- Handle terminal resize events
-- Provide helpful error messages
-
-### Configuration Management
-
-- Validate all configuration values
-- Provide sensible defaults
-- Support environment variable overrides
-- Maintain backward compatibility
-
-## 🔒 Security Considerations
-
-- **Never log sensitive information**
-- **Validate all user inputs**
-- **Use secure defaults**
-- **Handle authentication carefully**
-- **Report security issues privately**
-
-## 📚 Resources
-
-- [Go Documentation](https://golang.org/doc/)
-- [BubbleTea Tutorial](https://github.com/charmbracelet/bubbletea/tree/master/tutorials)
-- [go-ble Documentation](https://github.com/go-ble/ble)
-- [Conventional Commits](https://www.conventionalcommits.org/)
-
-## 🤝 Community
-
-- **Be respectful** and inclusive
-- **Help others** learn and contribute
-- **Share knowledge** and best practices
-- **Celebrate successes** together
-
-## ❓ Getting Help
-
-- 📖 Check the [documentation](README.md)
-- 🔍 Search [existing issues](https://github.com/user/lockiducky/issues)
-- 💬 Ask questions in [discussions](https://github.com/user/lockiducky/discussions)
-- 📧 Contact maintainers for security issues
-
----
-
-Thank you for contributing to LockiDucky! 🦆
