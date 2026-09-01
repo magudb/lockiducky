@@ -22,6 +22,7 @@ const (
 	iconAway    = "\U000F033E" // closed padlock: device gone
 	iconPaused  = "\U000F03E4" // pause bars: automatic locking paused
 	iconUnknown = "\U000F033F" // padlock with a question mark: nothing is watching
+	iconRemote  = "\U000F08B1" // remote desktop: a lock is being held off for now
 )
 
 // Output is one bar payload.
@@ -72,6 +73,14 @@ func Render(s *state.State) Output {
 			Tooltip: tooltip(headline, device, s),
 			Class:   []string{"unseen", "active"},
 		}
+	case s.InhibitedBy != "":
+		// Away, but something says locking now would be wrong - a remote session,
+		// most often. Worth the accent: the screen is deliberately staying open.
+		return Output{
+			Text:    iconRemote,
+			Tooltip: tooltip("LockiDucky: not locking — "+s.InhibitedBy, device, s),
+			Class:   []string{"inhibited", "active"},
+		}
 	default:
 		return Output{
 			Text:    iconAway,
@@ -99,7 +108,7 @@ func tooltip(headline, device string, s *state.State) string {
 	} else {
 		lines = append(lines, fmt.Sprintf("Missed pings: %d", s.ConsecutiveFailures))
 	}
-	if !s.LockAt.IsZero() && !s.Override {
+	if !s.LockAt.IsZero() && !s.Override && s.InhibitedBy == "" {
 		lines = append(lines, "Locking at "+s.LockAt.Format("15:04:05"))
 	}
 	if s.Locked {

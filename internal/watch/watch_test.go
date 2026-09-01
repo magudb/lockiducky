@@ -299,3 +299,99 @@ func TestResumeDoesNotRelockAnAlreadyLockedScreen(t *testing.T) {
 		t.Errorf("locked %d times over an already-locked screen", screen.locks)
 	}
 }
+
+// fakeInhibitor holds off a lock for as long as reason is non-empty, and counts
+// how often it was asked so the "do not probe under override" rule is testable.
+type fakeInhibitor struct {
+	reason string
+	asked  int
+}
+
+func (f *fakeInhibitor) Reason() string {
+	f.asked++
+	return f.reason
+}
+
+// The reason this whole feature exists: over a remote session the device is with
+// the user, so "away" must not lock the screen the user is looking at.
+func TestInhibitSuppressesLockingButNotLooking(t *testing.T) {
+	w, screen := newWatcher(t, []bool{true, false}, 0)
+	held := &fakeInhibitor{reason: "a VNC client is connected"}
+	w.Inhibitor = held
+
+	ticks(w, 20)
+	if screen.locks != 0 {
+		t.Errorf("locked %d times while a lock was held off", screen.locks)
+	}
+
+	s, _ := state.Read()
+	if s.InhibitedBy != "a VNC client is connected" {
+		t.Errorf("published inhibited_by = %q, want the reason", s.InhibitedBy)
+	}
+	if !s.Seen {
+		t.Error("an inhibit should suppress locking, not pinging")
+	}
+	if !s.LockAt.IsZero() {
+		t.Errorf("a lock was left pending while held off: %v", s.LockAt)
+	}
+}
+
+// Disconnecting the remote client leaves a machine whose owner is elsewhere, so
+// the lock the inhibit was deferring must actually happen.
+func TestLockingResumesOnceTheInhibitClears(t *testing.T) {
+	w, screen := newWatcher(t, []bool{true, false}, 0)
+	held := &fakeInhibitor{reason: "a VNC client is connected"}
+	w.Inhibitor = held
+
+	ticks(w, 10)
+	if screen.locks != 0 {
+		t.Fatalf("locked %d times while held off", screen.locks)
+	}
+
+	held.reason = ""
+	ticks(w, 3) // one to set the deadline, one to pass it
+	if screen.locks != 1 {
+		t.Errorf("locks = %d after the hold-off cleared, want 1", screen.locks)
+	}
+
+	s, _ := state.Read()
+	if s.InhibitedBy != "" {
+		t.Errorf("inhibited_by = %q after clearing, want empty", s.InhibitedBy)
+	}
+}
+
+// Every probe shells out, so an override - which already suppresses locking -
+// must short-circuit it rather than pay for an answer it cannot act on.
+func TestInhibitIsNotProbedWhileOverrideIsOn(t *testing.T) {
+	w, _ := newWatcher(t, []bool{true, false}, 0)
+	held := &fakeInhibitor{reason: "a VNC client is connected"}
+	w.Inhibitor = held
+
+	if err := state.SetOverride(true); err != nil {
+		t.Fatal(err)
+	}
+	ticks(w, 5)
+	if held.asked != 0 {
+		t.Errorf("inhibitor was probed %d times under an override, want 0", held.asked)
+	}
+
+	if err := state.SetOverride(false); err != nil {
+		t.Fatal(err)
+	}
+	w.Tick()
+	if held.asked == 0 {
+		t.Error("inhibitor should be probed once the override is cleared")
+	}
+}
+
+// A nil Inhibitor is the "nothing ever holds off a lock" case, and must not
+// change behaviour for anyone who has no remote-desktop server installed.
+func TestNilInhibitorLocksNormally(t *testing.T) {
+	w, screen := newWatcher(t, []bool{true, false}, 0)
+	w.Inhibitor = nil
+	ticks(w, 5)
+
+	if screen.locks != 1 {
+		t.Errorf("locks = %d with no inhibitor, want 1", screen.locks)
+	}
+}

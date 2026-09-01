@@ -39,6 +39,17 @@ func TestRender(t *testing.T) {
 	unseen.Seen = false
 	unseen.LastError = "permission denied"
 
+	// Away, but a remote session is holding the lock off. This must not read as
+	// plain "away": the screen is staying open on purpose.
+	inhibited := fresh()
+	inhibited.Present = false
+	inhibited.ConsecutiveFailures = 6
+	inhibited.InhibitedBy = "a VNC client is connected"
+
+	// Presence outranks a hold-off: the phone is right here, so say so.
+	presentAndInhibited := fresh()
+	presentAndInhibited.InhibitedBy = "a VNC client is connected"
+
 	tests := []struct {
 		name       string
 		in         *state.State
@@ -52,6 +63,8 @@ func TestRender(t *testing.T) {
 		{"present", fresh(), iconPresent, "present", false},
 		{"away", away, iconAway, "away", false},
 		{"never seen", unseen, iconUnknown, "unseen", true},
+		{"lock held off", inhibited, iconRemote, "inhibited", true},
+		{"present outranks a hold-off", presentAndInhibited, iconPresent, "present", false},
 	}
 
 	for _, tt := range tests {
@@ -121,5 +134,35 @@ func TestTooltipEscapesTheDeviceName(t *testing.T) {
 	}
 	if !strings.Contains(got, "&amp;") {
 		t.Errorf("ampersand was not escaped: %q", got)
+	}
+}
+
+// The tooltip must not advertise a lock time that a hold-off is deferring: the
+// clock keeps moving but the lock is not coming while the client is attached.
+func TestTooltipHidesThePendingLockTimeWhileHeldOff(t *testing.T) {
+	s := fresh()
+	s.Present = false
+	s.LockAt = time.Now().Add(30 * time.Second)
+	s.InhibitedBy = "a VNC client is connected"
+
+	got := Render(s).Tooltip
+	if strings.Contains(got, "Locking at") {
+		t.Errorf("tooltip promises a lock while held off:\n%s", got)
+	}
+	if !strings.Contains(got, "a VNC client is connected") {
+		t.Errorf("tooltip should say why it is not locking:\n%s", got)
+	}
+}
+
+// An override is the user's own decision and should keep reading as "paused"
+// even if a remote client happens to be attached at the same time.
+func TestOverrideOutranksAHoldOff(t *testing.T) {
+	s := fresh()
+	s.Present = false
+	s.Override = true
+	s.InhibitedBy = "a VNC client is connected"
+
+	if got := Render(s); got.Text != iconPaused {
+		t.Errorf("icon = %q, want the paused icon", got.Text)
 	}
 }

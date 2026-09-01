@@ -204,6 +204,10 @@ ping:
 
 lock_delay: 30s         # grace period between "away" and locking
 
+inhibit:
+  remote_session: true  # never lock while a VNC client is attached
+  command: ""           # also hold off whenever this exits 0
+
 lock:
   command: ""           # empty autodetects: omarchy-system-lock, else loginctl
   is_locked_command: "" # must print "true" or "yes" when locked
@@ -229,6 +233,46 @@ the deadline passes, it locks once and disarms until the device is seen again.
 Override lives in `~/.local/state/lockiducky/override` rather than in the config,
 so toggling it from a bar click never rewrites your config file, and the daemon
 picks it up on its next tick without a restart.
+
+### Remote sessions
+
+Presence is the wrong signal when you are not in the room. Over VNC your phone is
+with *you*, several kilometres from the machine, so it never answers and
+LockiDucky would lock the session you are working in about forty seconds after
+you connect.
+
+On Omarchy 4 that is not merely annoying. The lock plugin blanks the output a few
+seconds after any lock, and wayvnc pauses frame capture on a dark output with no
+resume path — so the client stays connected to a black screen for the rest of the
+session, and no amount of waking the display brings it back. Locking a live VNC
+session effectively ends it.
+
+So `inhibit.remote_session` is on by default. Each tick, if `wayvncctl` is on
+`PATH`, the daemon asks it whether any client is attached and holds off any lock
+while one is. It suppresses **locking, not pinging**: the bar keeps showing where
+your phone actually is, and `lockiducky status` says why nothing is happening.
+
+```
+$ lockiducky status
+Device:   iPhone (00:00:5E:00:53:01)
+Presence: away (37 missed pings)
+Screen:   unlocked
+Locking:  held off - a VNC client is connected
+```
+
+A wayvnc that is down or unreachable counts as nobody watching, so a broken
+detector fails towards locking rather than towards never locking again. When the
+last client disconnects the hold-off clears, and if your phone is still away the
+normal `failure_threshold` + `lock_delay` sequence runs and the screen locks —
+which is what you want, because at that point the machine is unattended.
+
+`inhibit.command` is the general form: any command that exits 0 holds off a lock.
+It runs on every tick through `sh -c`, so keep it cheap.
+
+```yaml
+inhibit:
+  command: "pgrep -x obs"   # don't lock mid-recording
+```
 
 ## What it deliberately does not do
 
@@ -264,8 +308,10 @@ Those logs name your device's Bluetooth address, so redact it before pasting
 them into an issue — it identifies hardware you carry around.
 
 **Nothing happens when the device leaves** — check `lockiducky status` for an
-override you forgot, then run `lockiducky daemon --verbose --dry-run` in a
-terminal and watch the decisions.
+override you forgot or a hold-off in force (`Locking:  held off - ...`), then run
+`lockiducky daemon --verbose --dry-run` in a terminal and watch the decisions. A
+stale VNC client that never disconnected cleanly will hold a lock off
+indefinitely; `wayvncctl client-list` shows what wayvnc still thinks is attached.
 
 **It locks while the phone is right there** — an iPhone drops the Bluetooth link
 when it has nothing to say. Raise `failure_threshold`, or `lock_delay`, or both.
@@ -286,6 +332,7 @@ internal/watch/      when to lock - the state machine, driven a tick at a time
 internal/bluetooth/  the L2CAP echo socket
 internal/config/     YAML config and its embedded template
 internal/locker/     locking, as two shell commands
+internal/inhibit/    reasons not to lock yet, such as an attached VNC client
 internal/state/      what the daemon publishes, and the override flag
 internal/bar/        the bar widget payload
 ```

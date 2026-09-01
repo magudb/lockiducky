@@ -91,6 +91,8 @@ func showStatus(cmd *cobra.Command, _ []string) error {
 	fmt.Printf("Screen:   %s\n", lockedWord(s.Locked))
 	if s.Override {
 		fmt.Println("Override: ON - automatic locking is paused")
+	} else if s.InhibitedBy != "" {
+		fmt.Printf("Locking:  held off - %s\n", s.InhibitedBy)
 	} else if !s.LockAt.IsZero() {
 		fmt.Printf("Locking:  at %s (in %s)\n",
 			s.LockAt.Format("15:04:05"), time.Until(s.LockAt).Round(time.Second))

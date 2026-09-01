@@ -4,10 +4,12 @@ import (
 	"context"
 	"log"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"lockiducky/internal/bluetooth"
+	"lockiducky/internal/inhibit"
 	"lockiducky/internal/locker"
 	"lockiducky/internal/state"
 	"lockiducky/internal/watch"
@@ -53,8 +55,13 @@ func runDaemon(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 
+	holdOffs := inhibit.New(cfg.Inhibit)
+
 	log.Printf("watching %s every %s, locking via %s after %d missed pings + %s",
 		pinger.MAC(), cfg.Ping.Interval, screen.Method(), cfg.Ping.FailureThreshold, cfg.LockDelay)
+	if reasons := holdOffs.Reasons(); len(reasons) > 0 {
+		log.Printf("a lock will be held off while: %s", strings.Join(reasons, "; "))
+	}
 	if dryRun {
 		log.Print("dry run: the screen will not actually be locked")
 	}
@@ -63,11 +70,12 @@ func runDaemon(cmd *cobra.Command, _ []string) error {
 	defer stop()
 
 	w := &watch.Watcher{
-		Cfg:     cfg,
-		Pinger:  pinger,
-		Screen:  screen,
-		Verbose: verbose,
-		DryRun:  dryRun,
+		Cfg:       cfg,
+		Pinger:    pinger,
+		Screen:    screen,
+		Inhibitor: holdOffs,
+		Verbose:   verbose,
+		DryRun:    dryRun,
 	}
 
 	// The published state is deliberately left behind on exit so a restart can

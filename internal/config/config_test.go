@@ -144,3 +144,42 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+// A config written before `inhibit` existed must still get the protection, or
+// upgrading would silently start locking people out of their remote sessions.
+func TestLoadFile_RemoteSessionInhibitDefaultsOn(t *testing.T) {
+	path := write(t, `
+device:
+  mac: "00:00:5E:00:53:01"
+`)
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if !cfg.Inhibit.RemoteSession {
+		t.Error("inhibit.remote_session should default to true when the key is absent")
+	}
+	if cfg.Inhibit.Command != "" {
+		t.Errorf("inhibit.command = %q, want empty", cfg.Inhibit.Command)
+	}
+}
+
+func TestLoadFile_ReadsTheInhibitSection(t *testing.T) {
+	path := write(t, `
+device:
+  mac: "00:00:5E:00:53:01"
+inhibit:
+  remote_session: false
+  command: "pgrep -x obs"
+`)
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if cfg.Inhibit.RemoteSession {
+		t.Error("inhibit.remote_session: false was not applied")
+	}
+	if cfg.Inhibit.Command != "pgrep -x obs" {
+		t.Errorf("inhibit.command = %q", cfg.Inhibit.Command)
+	}
+}

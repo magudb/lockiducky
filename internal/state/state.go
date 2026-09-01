@@ -35,6 +35,11 @@ type State struct {
 	ConsecutiveFailures int      `json:"consecutive_failures"`
 	Locked              bool     `json:"locked"`
 	Override            bool     `json:"override"`
+	// InhibitedBy names the condition holding off an automatic lock right now -
+	// "a VNC client is connected" and the like - and is empty when nothing is.
+	// Unlike Override it is not a setting the user toggled, so it is reported
+	// separately: one is a decision, the other is a circumstance.
+	InhibitedBy string `json:"inhibited_by,omitempty"`
 	// LockAt is set while a lock is pending; zero otherwise.
 	LockAt    time.Time `json:"lock_at,omitzero"`
 	LastError string    `json:"last_error,omitempty"`

@@ -25,15 +25,23 @@ type Screen interface {
 	IsLocked() (bool, error)
 }
 
+// Inhibitor reports a reason an automatic lock should be held off right now, or
+// "" when there is none. See internal/inhibit.
+type Inhibitor interface {
+	Reason() string
+}
+
 // Watcher decides when to lock, and publishes what it saw. Everything it
 // remembers between ticks lives here; Tick is only ever called from one
 // goroutine, so none of it needs guarding.
 type Watcher struct {
-	Cfg     *config.Config
-	Pinger  Pinger
-	Screen  Screen
-	Verbose bool
-	DryRun  bool
+	Cfg    *config.Config
+	Pinger Pinger
+	Screen Screen
+	// Inhibitor is optional: nil means nothing ever holds off a lock.
+	Inhibitor Inhibitor
+	Verbose   bool
+	DryRun    bool
 
 	failures int
 	lockAt   time.Time
@@ -45,6 +53,10 @@ type Watcher struct {
 	// for once rather than once per tick - and so a screen the user has just
 	// unlocked by hand is left alone until the phone is actually back.
 	armed bool
+	// lastInhibit is the reason reported on the previous tick, so a remote
+	// session that lasts all afternoon logs one line when it starts and one
+	// when it ends rather than one per interval.
+	lastInhibit string
 }
 
 // Resume carries a previous daemon's view across a restart. Without it, a
@@ -88,9 +100,20 @@ func (w *Watcher) Tick() {
 	}
 
 	override := state.Override()
+
+	// An explicit override already suppresses locking, so there is no point
+	// paying for an inhibit probe - which shells out - while one is in force.
+	inhibitedBy := ""
+	if !override && w.Inhibitor != nil {
+		inhibitedBy = w.Inhibitor.Reason()
+	}
+	w.logInhibitChange(inhibitedBy)
+
 	switch {
 	case override:
 		w.cancelPendingLock("override is on")
+	case inhibitedBy != "":
+		w.cancelPendingLock(inhibitedBy)
 	case res.Success:
 		w.cancelPendingLock("device is back")
 	default:
@@ -104,7 +127,7 @@ func (w *Watcher) Tick() {
 		log.Printf("missed ping %d/%d: %v", w.failures, w.Cfg.Ping.FailureThreshold, res.Err)
 	}
 
-	w.publish(res, override)
+	w.publish(res, override, inhibitedBy)
 }
 
 func (w *Watcher) handleAway() {
@@ -139,6 +162,22 @@ func (w *Watcher) handleAway() {
 	log.Print("screen locked")
 }
 
+// logInhibitChange reports only the edges of an inhibit, since the condition
+// itself is steady state and the journal is read after the fact to answer "why
+// did it not lock?" rather than followed live.
+func (w *Watcher) logInhibitChange(reason string) {
+	if reason == w.lastInhibit {
+		return
+	}
+	switch {
+	case reason != "":
+		log.Printf("holding off any lock: %s", reason)
+	case w.lastInhibit != "":
+		log.Printf("no longer holding off a lock: %s has cleared", w.lastInhibit)
+	}
+	w.lastInhibit = reason
+}
+
 func (w *Watcher) cancelPendingLock(reason string) {
 	if w.lockAt.IsZero() {
 		return
@@ -147,7 +186,7 @@ func (w *Watcher) cancelPendingLock(reason string) {
 	log.Printf("pending lock cancelled: %s", reason)
 }
 
-func (w *Watcher) publish(res bluetooth.Result, override bool) {
+func (w *Watcher) publish(res bluetooth.Result, override bool, inhibitedBy string) {
 	s := &state.State{
 		UpdatedAt:           time.Now(),
 		StaleAfter:          state.Duration(3 * w.Cfg.Ping.Interval.D()),
@@ -158,6 +197,7 @@ func (w *Watcher) publish(res bluetooth.Result, override bool) {
 		Latency:             state.Duration(res.Latency),
 		ConsecutiveFailures: w.failures,
 		Override:            override,
+		InhibitedBy:         inhibitedBy,
 		LockAt:              w.lockAt,
 	}
 	if res.Err != nil {

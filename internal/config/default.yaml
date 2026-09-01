@@ -16,6 +16,16 @@ ping:
 # How long the device may stay away before the screen locks.
 lock_delay: 30s
 
+# Conditions that hold off an automatic lock while they last. They suppress
+# locking, not pinging, so the bar still shows where the device is.
+inhibit:
+  # Hold off while a remote-desktop client is attached. Over VNC the device is
+  # with you, not with the machine, so "away" is not a reason to lock the
+  # session you are working in. Autodetected (wayvnc); set false to turn off.
+  remote_session: true
+  # Also hold off whenever this command exits 0. Runs on every tick.
+  command: ""
+
 # How to lock the screen. Leave empty to autodetect:
 #   omarchy-system-lock on Omarchy, otherwise loginctl.
 # `is_locked_command` must print something containing "true" or "yes" when locked.

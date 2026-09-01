@@ -64,11 +64,27 @@ type Lock struct {
 	IsLockedCommand string `yaml:"is_locked_command"`
 }
 
+// Inhibit lists conditions that hold off an automatic lock while they last.
+// They suppress locking, not pinging, so the bar keeps telling the truth about
+// where the device is while one is in force.
+type Inhibit struct {
+	// RemoteSession holds off locking while a remote-desktop client is
+	// attached. It is on by default because over a remote session the device is
+	// with the user rather than the machine, so "away" is not evidence that
+	// anybody has left. Autodetected, so it costs nothing on a machine with no
+	// remote-desktop server installed.
+	RemoteSession bool `yaml:"remote_session"`
+	// Command holds off locking whenever it exits 0. Runs through `sh -c` on
+	// every tick, so keep it cheap.
+	Command string `yaml:"command"`
+}
+
 type Config struct {
 	Device    Device   `yaml:"device"`
 	Ping      Ping     `yaml:"ping"`
 	LockDelay Duration `yaml:"lock_delay"`
 	Lock      Lock     `yaml:"lock"`
+	Inhibit   Inhibit  `yaml:"inhibit"`
 }
 
 func defaults() Config {
@@ -79,6 +95,9 @@ func defaults() Config {
 			FailureThreshold: 3,
 		},
 		LockDelay: Duration(30 * time.Second),
+		// Absent from the config means on: a config written before this option
+		// existed should still not lock a remote session out of its own screen.
+		Inhibit: Inhibit{RemoteSession: true},
 	}
 }
 
