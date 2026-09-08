@@ -5,6 +5,10 @@
 // Unlike an RSSI scan it works against an iPhone, which does not advertise a
 // usable signal strength to Linux.
 //
+// The socket is non-blocking and every wait goes through poll, because the Go
+// runtime preempts goroutines with SIGURG: a blocking syscall here is
+// interrupted routinely, and EINTR says nothing about where the device is.
+//
 // The socket is raw, so the process needs CAP_NET_RAW:
 //
 //	sudo setcap cap_net_raw+ep /usr/local/bin/lockiducky
@@ -79,7 +83,10 @@ func (p *Pinger) SetTimeout(d time.Duration) { p.timeout = d }
 
 // Ping sends one echo request and waits for the matching response.
 func (p *Pinger) Ping() Result {
-	fd, err := unix.Socket(afBluetooth, unix.SOCK_RAW, btprotoL2CAP)
+	// SOCK_CLOEXEC matters: the daemon shells out for its inhibit checks on
+	// every tick, and a leaked L2CAP fd would keep the connection alive in a
+	// child. SOCK_NONBLOCK puts every wait under our own deadline.
+	fd, err := unix.Socket(afBluetooth, unix.SOCK_RAW|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, btprotoL2CAP)
 	if err != nil {
 		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
 			return Result{Err: ErrPermission}
@@ -87,14 +94,6 @@ func (p *Pinger) Ping() Result {
 		return Result{Err: fmt.Errorf("open socket: %w", err)}
 	}
 	defer unix.Close(fd)
-
-	tv := unix.NsecToTimeval(p.timeout.Nanoseconds())
-	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
-		return Result{Err: fmt.Errorf("set receive timeout: %w", err)}
-	}
-	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_SNDTIMEO, &tv); err != nil {
-		return Result{Err: fmt.Errorf("set send timeout: %w", err)}
-	}
 
 	// An all-zero address binds to whichever adapter the kernel picks.
 	local := sockaddrL2{Family: afBluetooth}
@@ -109,11 +108,17 @@ func (p *Pinger) Ping() Result {
 	}
 
 	start := time.Now()
-	if err := sockaddrCall(unix.SYS_CONNECT, fd, &remote); err != nil {
-		if errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+	deadline := start.Add(p.timeout)
+
+	if err := connect(fd, &remote, deadline); err != nil {
+		switch {
+		case errors.Is(err, unix.EPERM), errors.Is(err, unix.EACCES):
 			return Result{Err: ErrPermission}
+		case errors.Is(err, unix.ETIMEDOUT):
+			return Result{Err: fmt.Errorf("connect to %s: no answer within %s", p.mac, p.timeout)}
+		default:
+			return Result{Err: fmt.Errorf("connect to %s: %w", p.mac, err)}
 		}
-		return Result{Err: fmt.Errorf("connect to %s: %w", p.mac, err)}
 	}
 
 	// L2CAP signalling header: opcode, identifier, little-endian payload length.
@@ -124,25 +129,106 @@ func (p *Pinger) Ping() Result {
 	binary.LittleEndian.PutUint16(pkt[2:4], uint16(len(payload)))
 	copy(pkt[4:], payload)
 
-	if _, err := unix.Write(fd, pkt); err != nil {
+	if err := write(fd, pkt, deadline); err != nil {
 		return Result{Err: fmt.Errorf("send echo request: %w", err)}
 	}
 
 	// Connection setup leaves other signalling packets (information request and
 	// response, 0x0a/0x0b) queued ahead of our echo response, so read past them
 	// until the deadline rather than treating the first packet as the answer.
-	deadline := start.Add(p.timeout)
 	buf := make([]byte, 1024)
-	for time.Now().Before(deadline) {
+	for {
+		if err := wait(fd, unix.POLLIN, deadline); err != nil {
+			if errors.Is(err, unix.ETIMEDOUT) {
+				return Result{Err: fmt.Errorf("no echo response from %s within %s", p.mac, p.timeout)}
+			}
+			return Result{Err: fmt.Errorf("wait for echo response: %w", err)}
+		}
 		n, err := unix.Read(fd, buf)
 		if err != nil {
+			if errors.Is(err, unix.EINTR) || errors.Is(err, unix.EAGAIN) {
+				continue
+			}
 			return Result{Err: fmt.Errorf("read echo response: %w", err)}
 		}
 		if n > 0 && buf[0] == l2capEchoRsp {
 			return Result{Success: true, Latency: time.Since(start)}
 		}
 	}
-	return Result{Err: fmt.Errorf("no echo response from %s within %s", p.mac, p.timeout)}
+}
+
+// connect pages the remote device and waits for the link to come up.
+//
+// On a non-blocking socket connect returns straight away and the page runs in
+// the background, so the result arrives as writability. Calling connect a
+// second time would only ever answer EALREADY - which is what made an
+// interrupted connect look like an absent device, and left the controller
+// paging into the next tick.
+func connect(fd int, remote *sockaddrL2, deadline time.Time) error {
+	err := sockaddrCall(unix.SYS_CONNECT, fd, remote)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, unix.EINPROGRESS), errors.Is(err, unix.EINTR), errors.Is(err, unix.EALREADY):
+		// The page is in flight; fall through and wait for it.
+	default:
+		return err
+	}
+
+	if err := wait(fd, unix.POLLOUT, deadline); err != nil {
+		return err
+	}
+
+	errno, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+	if err != nil {
+		return fmt.Errorf("read socket error: %w", err)
+	}
+	if errno != 0 {
+		return unix.Errno(errno)
+	}
+	return nil
+}
+
+// write sends one packet, waiting for room if the socket is not ready yet.
+func write(fd int, pkt []byte, deadline time.Time) error {
+	for {
+		_, err := unix.Write(fd, pkt)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, unix.EINTR):
+			// Retry immediately: nothing was sent.
+		case errors.Is(err, unix.EAGAIN):
+			if err := wait(fd, unix.POLLOUT, deadline); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+	}
+}
+
+// wait blocks until the socket is ready or the deadline passes, restarting the
+// wait when a signal interrupts it. It returns ETIMEDOUT on expiry.
+func wait(fd int, events int16, deadline time.Time) error {
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return unix.ETIMEDOUT
+		}
+		fds := []unix.PollFd{{Fd: int32(fd), Events: events}}
+		n, err := unix.Poll(fds, int(remaining.Milliseconds()))
+		if err != nil {
+			if errors.Is(err, unix.EINTR) {
+				continue // Go's scheduler preempts with SIGURG; not a Bluetooth event.
+			}
+			return err
+		}
+		if n == 0 {
+			return unix.ETIMEDOUT
+		}
+		return nil
+	}
 }
 
 // NormalizeMAC upper-cases the address and accepts dashes as separators.

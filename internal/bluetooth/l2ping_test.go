@@ -1,9 +1,13 @@
 package bluetooth
 
 import (
+	"errors"
+	"runtime"
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Addresses here come from the RFC 7042 documentation range, 00:00:5E:00:53:xx.
@@ -148,5 +152,150 @@ func TestSockaddrL2Size(t *testing.T) {
 	const kernelSize = 14
 	if got := int(unsafe.Sizeof(sockaddrL2{})); got != kernelSize {
 		t.Errorf("sizeof(sockaddrL2) = %d, want %d", got, kernelSize)
+	}
+}
+
+// The wait/EINTR tests use a pipe rather than an L2CAP socket: the behaviour
+// under test is how the poll loop treats deadlines and interrupting signals,
+// which has nothing to do with Bluetooth and needs no adapter.
+
+func TestWaitReturnsWhenTheFDBecomesReadable(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe(fds[:]); err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	if _, err := unix.Write(fds[1], []byte("x")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if err := wait(fds[0], unix.POLLIN, time.Now().Add(time.Second)); err != nil {
+		t.Errorf("wait on a readable fd: %v", err)
+	}
+}
+
+func TestWaitTimesOutRatherThanBlocking(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe(fds[:]); err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	start := time.Now()
+	err := wait(fds[0], unix.POLLIN, start.Add(50*time.Millisecond))
+	if !errors.Is(err, unix.ETIMEDOUT) {
+		t.Fatalf("wait on an idle fd = %v, want ETIMEDOUT", err)
+	}
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+		t.Errorf("wait returned after %s, want it to have honoured the deadline", elapsed)
+	}
+}
+
+// An expired deadline must not be handed to poll: a negative timeout means
+// "block forever", which would hang the daemon rather than miss a ping.
+func TestWaitWithAnExpiredDeadlineDoesNotBlock(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe(fds[:]); err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	done := make(chan error, 1)
+	go func() { done <- wait(fds[0], unix.POLLIN, time.Now().Add(-time.Second)) }()
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, unix.ETIMEDOUT) {
+			t.Errorf("wait past its deadline = %v, want ETIMEDOUT", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("wait blocked on an already-expired deadline")
+	}
+}
+
+// The bug this guards: the Go runtime preempts goroutines with SIGURG, so a
+// blocking syscall here is interrupted routinely. Counting EINTR as a missed
+// ping reported an absent device while the phone was on the desk - and left the
+// interrupted page running, so the next tick got EALREADY/EINPROGRESS too.
+//
+// The signal has to reach the thread that is actually inside poll, so this
+// pins the waiting goroutine to its thread and uses tgkill on that tid. A
+// process-directed kill would be delivered to any thread and usually miss.
+func TestWaitSurvivesSignalsThatInterruptPoll(t *testing.T) {
+	var fds [2]int
+	if err := unix.Pipe(fds[:]); err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+
+	tids := make(chan int, 1)
+	result := make(chan error, 1)
+
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		tids <- unix.Gettid()
+		result <- wait(fds[0], unix.POLLIN, time.Now().Add(5*time.Second))
+	}()
+
+	tid := <-tids
+	pid := unix.Getpid()
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = unix.Tgkill(pid, tid, unix.SIGURG)
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+
+	// The write lands well after the signals start, so the wait has to survive
+	// many interruptions before the fd is readable.
+	time.Sleep(100 * time.Millisecond)
+	if _, err := unix.Write(fds[1], []byte("x")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	err := <-result
+	close(stop)
+	<-done
+
+	if err != nil {
+		t.Errorf("wait under repeated signals = %v, want it to retry and succeed", err)
+	}
+}
+
+// A Pinger must report a clean error rather than hanging or panicking when the
+// address is one nothing will ever answer.
+func TestPingAgainstAnUnreachableAddressFailsWithinTheTimeout(t *testing.T) {
+	p, err := NewPinger("00:00:5E:00:53:01")
+	if err != nil {
+		t.Fatalf("NewPinger: %v", err)
+	}
+	p.SetTimeout(300 * time.Millisecond)
+
+	start := time.Now()
+	res := p.Ping()
+	if res.Success {
+		t.Fatal("a documentation-range address answered an echo request")
+	}
+	if res.Err == nil {
+		t.Fatal("Ping reported neither success nor an error")
+	}
+	// No adapter, or no CAP_NET_RAW, is a legitimate outcome here; the point is
+	// that it is reported promptly rather than blocking the daemon's tick.
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("Ping took %s against an unreachable address", elapsed)
 	}
 }
