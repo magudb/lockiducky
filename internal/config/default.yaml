@@ -10,6 +10,12 @@ device:
 # L2CAP echo ("l2ping") behaviour.
 ping:
   interval: 5s # how often to ping the device
+  # Slowest ping once the device is away and the screen is already locked; the
+  # wait doubles from `interval` up to this. Paging a device that is not there
+  # ties up the adapter and stops it answering anything else trying to pair or
+  # connect, so this keeps an absent phone from monopolising the radio. It never
+  # slows the pings before a lock, so lock timing is unaffected. 0 disables it.
+  away_interval: 30s
   timeout: 2s # per-ping timeout; must be less than interval
   failure_threshold: 3 # consecutive failures before the device counts as away
 

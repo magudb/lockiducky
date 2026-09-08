@@ -133,6 +133,7 @@ func TestValidate(t *testing.T) {
 		{"timeout not less than interval", func(c *Config) { c.Ping.Timeout = c.Ping.Interval }},
 		{"threshold below one", func(c *Config) { c.Ping.FailureThreshold = 0 }},
 		{"negative lock delay", func(c *Config) { c.LockDelay = Duration(-time.Second) }},
+		{"away interval below interval", func(c *Config) { c.Ping.AwayInterval = Duration(time.Second) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -181,5 +182,40 @@ inhibit:
 	}
 	if cfg.Inhibit.Command != "pgrep -x obs" {
 		t.Errorf("inhibit.command = %q", cfg.Inhibit.Command)
+	}
+}
+
+// A config written before `away_interval` existed must still get the backoff:
+// without it an absent phone is paged every 5s forever, and a controller that
+// is paging cannot answer anything else trying to pair or connect.
+func TestLoadFile_AwayIntervalDefaultsToTheBackoff(t *testing.T) {
+	path := write(t, `
+device:
+  mac: "00:00:5E:00:53:01"
+`)
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if got, want := cfg.Ping.AwayInterval.D(), 30*time.Second; got != want {
+		t.Errorf("ping.away_interval = %s, want %s when the key is absent", got, want)
+	}
+}
+
+// Setting it to zero is how the backoff is turned off, so it must survive
+// validation rather than being read as "below interval".
+func TestLoadFile_AwayIntervalZeroDisablesTheBackoff(t *testing.T) {
+	path := write(t, `
+device:
+  mac: "00:00:5E:00:53:01"
+ping:
+  away_interval: 0s
+`)
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if cfg.Ping.AwayInterval != 0 {
+		t.Errorf("ping.away_interval = %s, want 0", cfg.Ping.AwayInterval)
 	}
 }

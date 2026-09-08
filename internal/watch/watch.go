@@ -57,6 +57,23 @@ type Watcher struct {
 	// session that lasts all afternoon logs one line when it starts and one
 	// when it ends rather than one per interval.
 	lastInhibit string
+	// interval is how long to wait before the next ping. It grows while the
+	// device is away and the screen is already locked; see NextInterval. Zero
+	// means it has not been computed yet and the configured interval applies.
+	interval time.Duration
+}
+
+// NextInterval is how long the caller should wait before calling Tick again.
+//
+// It is the configured interval whenever the answer could still change
+// something, and backs off towards ping.away_interval once the device is away
+// and the screen is already locked - at which point a faster poll decides
+// nothing and only keeps the adapter paging a device that is not there.
+func (w *Watcher) NextInterval() time.Duration {
+	if w.interval <= 0 {
+		return w.Cfg.Ping.Interval.D()
+	}
+	return w.interval
 }
 
 // Resume carries a previous daemon's view across a restart. Without it, a
@@ -127,7 +144,41 @@ func (w *Watcher) Tick() {
 		log.Printf("missed ping %d/%d: %v", w.failures, w.Cfg.Ping.FailureThreshold, res.Err)
 	}
 
-	w.publish(res, override, inhibitedBy)
+	locked := w.readLocked()
+	w.updateInterval(res.Success, locked)
+	w.publish(res, override, inhibitedBy, locked)
+}
+
+// updateInterval backs the ping off, or restores it to the configured rate.
+//
+// The backoff deliberately does not apply while a lock is pending or while the
+// screen is unlocked: those are the moments the next answer decides whether to
+// lock, so they keep the full rate and lock timing is unchanged.
+func (w *Watcher) updateInterval(present, locked bool) {
+	base := w.Cfg.Ping.Interval.D()
+	max := w.Cfg.Ping.AwayInterval.D()
+	if w.interval <= 0 {
+		w.interval = base
+	}
+	if present || !locked || max <= base || !w.lockAt.IsZero() {
+		w.interval = base
+		return
+	}
+	w.interval *= 2
+	if w.interval > max {
+		w.interval = max
+	}
+}
+
+func (w *Watcher) readLocked() bool {
+	locked, err := w.Screen.IsLocked()
+	if err != nil {
+		if w.Verbose {
+			log.Printf("could not read lock state: %v", err)
+		}
+		return false
+	}
+	return locked
 }
 
 func (w *Watcher) handleAway() {
@@ -186,10 +237,13 @@ func (w *Watcher) cancelPendingLock(reason string) {
 	log.Printf("pending lock cancelled: %s", reason)
 }
 
-func (w *Watcher) publish(res bluetooth.Result, override bool, inhibitedBy string) {
+func (w *Watcher) publish(res bluetooth.Result, override bool, inhibitedBy string, locked bool) {
 	s := &state.State{
-		UpdatedAt:           time.Now(),
-		StaleAfter:          state.Duration(3 * w.Cfg.Ping.Interval.D()),
+		UpdatedAt: time.Now(),
+		// Measured against the interval actually in force, not the configured
+		// one: while the ping is backed off, readers must not mistake a
+		// deliberately slow tick for a daemon that has died.
+		StaleAfter:          state.Duration(3 * w.NextInterval()),
 		DeviceMAC:           w.Cfg.Device.MAC,
 		DeviceName:          w.Cfg.Device.Name,
 		Present:             res.Success,
@@ -199,14 +253,10 @@ func (w *Watcher) publish(res bluetooth.Result, override bool, inhibitedBy strin
 		Override:            override,
 		InhibitedBy:         inhibitedBy,
 		LockAt:              w.lockAt,
+		Locked:              locked,
 	}
 	if res.Err != nil {
 		s.LastError = res.Err.Error()
-	}
-	if locked, err := w.Screen.IsLocked(); err == nil {
-		s.Locked = locked
-	} else if w.Verbose {
-		log.Printf("could not read lock state: %v", err)
 	}
 
 	if err := state.Publish(s); err != nil {

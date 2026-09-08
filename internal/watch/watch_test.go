@@ -395,3 +395,112 @@ func TestNilInhibitorLocksNormally(t *testing.T) {
 		t.Errorf("locks = %d with no inhibitor, want 1", screen.locks)
 	}
 }
+
+// awayWatcher is a watcher configured with a backoff, so the interval tests do
+// not have to restate the whole config.
+func awayWatcher(t *testing.T, answers []bool, interval, awayInterval time.Duration) (*Watcher, *fakeScreen) {
+	t.Helper()
+	w, screen := newWatcher(t, answers, 0)
+	w.Cfg.Ping.Interval = config.Duration(interval)
+	w.Cfg.Ping.AwayInterval = config.Duration(awayInterval)
+	w.Cfg.Ping.Timeout = config.Duration(interval / 4)
+	return w, screen
+}
+
+// Paging a device that is not there occupies the adapter for the whole page
+// timeout, and a controller that is paging is not scanning - so a fast poll
+// against an absent phone is what stops other devices pairing or connecting.
+// Once the screen is locked there is nothing left for a fast poll to decide.
+func TestBacksOffOnceTheDeviceIsAwayAndTheScreenIsLocked(t *testing.T) {
+	w, screen := awayWatcher(t, []bool{true, false}, 5*time.Second, 30*time.Second)
+
+	w.Tick() // present
+	if got := w.NextInterval(); got != 5*time.Second {
+		t.Fatalf("interval while present = %s, want 5s", got)
+	}
+
+	// Threshold is 2 and lock_delay 0: two misses set the deadline, the tick
+	// after it locks.
+	ticks(w, 3)
+	if screen.locks != 1 {
+		t.Fatalf("locks = %d, want 1 before measuring the backoff", screen.locks)
+	}
+	// The locking tick is itself the first backed-off one: it leaves the screen
+	// locked with no deadline outstanding, so nothing is waiting on the next
+	// answer any more.
+	if got := w.NextInterval(); got != 10*time.Second {
+		t.Fatalf("interval on the locking tick = %s, want 10s", got)
+	}
+
+	want := []time.Duration{20 * time.Second, 30 * time.Second, 30 * time.Second}
+	for i, expected := range want {
+		w.Tick()
+		if got := w.NextInterval(); got != expected {
+			t.Errorf("interval after %d backed-off ticks = %s, want %s", i+1, got, expected)
+		}
+	}
+}
+
+// The backoff must never delay a lock, so it stays at the configured rate for
+// every tick that could still decide one: before the threshold, and during the
+// grace period.
+func TestDoesNotBackOffWhileALockIsStillPending(t *testing.T) {
+	w, _ := awayWatcher(t, []bool{true, false}, 5*time.Second, 30*time.Second)
+	w.Cfg.LockDelay = config.Duration(time.Hour) // keep the lock pending
+
+	ticks(w, 1) // present, arms the watcher
+	for i := range 5 {
+		w.Tick()
+		if got := w.NextInterval(); got != 5*time.Second {
+			t.Fatalf("interval on away tick %d = %s, want the configured 5s while a lock is pending", i+1, got)
+		}
+	}
+	if w.lockAt.IsZero() {
+		t.Fatal("expected a pending lock to be what held the interval down")
+	}
+}
+
+// A phone that comes back has to be noticed at full speed again.
+func TestBackoffResetsWhenTheDeviceAnswersAgain(t *testing.T) {
+	w, _ := awayWatcher(t, []bool{true, false, false, false, false, true}, 5*time.Second, 30*time.Second)
+
+	ticks(w, 5)
+	if w.NextInterval() == 5*time.Second {
+		t.Fatal("expected the interval to have backed off before the device returned")
+	}
+
+	w.Tick() // the device answers
+	if got := w.NextInterval(); got != 5*time.Second {
+		t.Errorf("interval after the device returned = %s, want 5s", got)
+	}
+}
+
+// A backed-off tick is a deliberately slow tick, not a dead daemon: if
+// StaleAfter kept measuring against the configured interval, the bar would
+// report the daemon as not running every time the backoff passed 3x.
+func TestPublishedStalenessTracksTheBackedOffInterval(t *testing.T) {
+	w, _ := awayWatcher(t, []bool{true, false}, 5*time.Second, 30*time.Second)
+
+	ticks(w, 6) // present, lock, then back off to the 30s cap
+
+	s, err := state.Read()
+	if err != nil {
+		t.Fatalf("state.Read: %v", err)
+	}
+	if want := 3 * w.NextInterval(); s.StaleAfter.D() != want {
+		t.Errorf("StaleAfter = %s, want %s (3x the interval actually in force)", s.StaleAfter, want)
+	}
+	if s.Stale() {
+		t.Error("a state published on a backed-off tick must not read as stale")
+	}
+}
+
+// away_interval: 0 is how a user turns the backoff off.
+func TestNoBackoffWhenAwayIntervalIsUnset(t *testing.T) {
+	w, _ := awayWatcher(t, []bool{true, false}, 5*time.Second, 0)
+
+	ticks(w, 6)
+	if got := w.NextInterval(); got != 5*time.Second {
+		t.Errorf("interval with away_interval unset = %s, want the configured 5s", got)
+	}
+}

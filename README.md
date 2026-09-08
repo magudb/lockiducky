@@ -199,6 +199,7 @@ device:
 
 ping:
   interval: 5s          # how often to ping
+  away_interval: 30s    # slowest ping once away and already locked; 0 disables
   timeout: 2s           # per-ping timeout; must be less than interval
   failure_threshold: 3  # consecutive misses before the device counts as away
 
@@ -218,6 +219,9 @@ second grace period — roughly 40 seconds between walking out of range and the
 screen locking. A typo in a key name is an error rather than a silent default:
 the config is validated on load.
 
+`away_interval` only affects what happens *after* the screen is locked, so it
+never changes that timing — see [Sharing the adapter](#sharing-the-adapter).
+
 ## How it works
 
 The daemon is the only process that opens a Bluetooth socket. Every interval it
@@ -233,6 +237,23 @@ the deadline passes, it locks once and disarms until the device is seen again.
 Override lives in `~/.local/state/lockiducky/override` rather than in the config,
 so toggling it from a bar click never rewrites your config file, and the daemon
 picks it up on its next tick without a restart.
+
+### Sharing the adapter
+
+Pinging an absent device is not free to the rest of your Bluetooth. A classic
+Bluetooth page runs until the controller gives up — 5.12 seconds by default —
+and a controller that is paging is not scanning, so it cannot answer a headset
+or a keyboard trying to connect, or a phone trying to pair. Polling an absent
+device every 5 seconds therefore keeps the adapter busy more or less
+permanently, and the symptom shows up on *other* devices rather than on
+LockiDucky.
+
+So once the device is away and the screen is already locked, the ping doubles
+its wait — 5s, 10s, 20s, up to `away_interval` — and snaps back the moment the
+device answers. Pings before a lock are never slowed: while a lock is pending,
+the next answer still decides whether the screen locks, so it keeps the full
+rate and lock timing is unchanged. Set `away_interval: 0s` to switch the
+backoff off, at the cost of an adapter that stays busy while you are away.
 
 ### Remote sessions
 
@@ -301,6 +322,12 @@ lock more often than you otherwise would, not as authentication — see
 its Bluetooth is off, or it was never paired. Pair and trust it in
 `bluetoothctl`, then retry `lockiducky ping`.
 
+**Other devices cannot pair or connect while you are away** — the adapter is
+busy paging your absent phone. Check `away_interval` is set (a config written
+before it existed picks up the 30s default automatically), and confirm the
+backoff is running: the daemon logs `backing the ping off to 30s ...` at
+startup.
+
 **Bar widget shows 󰌿** — either the daemon is not publishing, or it has not had
 an answer from the device yet; the tooltip says which.
 `systemctl --user status lockiducky` and `journalctl --user -u lockiducky`.
@@ -315,6 +342,9 @@ indefinitely; `wayvncctl client-list` shows what wayvnc still thinks is attached
 
 **It locks while the phone is right there** — an iPhone drops the Bluetooth link
 when it has nothing to say. Raise `failure_threshold`, or `lock_delay`, or both.
+Note that `interrupted system call` in the logs is *not* this: it was a bug in
+LockiDucky's own socket handling, fixed by retrying interrupted syscalls rather
+than counting them as a missed ping.
 
 ## Development
 

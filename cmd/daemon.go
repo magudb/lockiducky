@@ -59,6 +59,10 @@ func runDaemon(cmd *cobra.Command, _ []string) error {
 
 	log.Printf("watching %s every %s, locking via %s after %d missed pings + %s",
 		pinger.MAC(), cfg.Ping.Interval, screen.Method(), cfg.Ping.FailureThreshold, cfg.LockDelay)
+	if cfg.Ping.AwayInterval.D() > cfg.Ping.Interval.D() {
+		log.Printf("backing the ping off to %s once the device is away and the screen is locked",
+			cfg.Ping.AwayInterval)
+	}
 	if reasons := holdOffs.Reasons(); len(reasons) > 0 {
 		log.Printf("a lock will be held off while: %s", strings.Join(reasons, "; "))
 	}
@@ -85,17 +89,21 @@ func runDaemon(cmd *cobra.Command, _ []string) error {
 		log.Print("resumed the previous run's view of the device")
 	}
 
-	ticker := time.NewTicker(cfg.Ping.Interval.D())
-	defer ticker.Stop()
-
+	// A timer rather than a ticker, because the watcher varies the wait: it
+	// backs the ping off once the device is away and the screen is locked, so
+	// an absent phone stops monopolising the Bluetooth adapter.
 	w.Tick()
+	timer := time.NewTimer(w.NextInterval())
+	defer timer.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			log.Print("stopped")
 			return nil
-		case <-ticker.C:
+		case <-timer.C:
 			w.Tick()
+			timer.Reset(w.NextInterval())
 		}
 	}
 }

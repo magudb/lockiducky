@@ -52,7 +52,17 @@ type Device struct {
 }
 
 type Ping struct {
-	Interval         Duration `yaml:"interval"`
+	Interval Duration `yaml:"interval"`
+	// AwayInterval is the slowest the daemon will ping once the device is
+	// confirmed away and the screen is already locked. Between Interval and
+	// AwayInterval the wait doubles on every unanswered tick.
+	//
+	// Backing off matters for more than power: a page that finds nobody home
+	// occupies the controller for the whole page timeout, and while it pages it
+	// is not scanning, so a 5s poll against an absent device leaves the adapter
+	// unable to answer anything else trying to pair or connect. Zero disables
+	// the backoff and pings at Interval throughout.
+	AwayInterval     Duration `yaml:"away_interval"`
 	Timeout          Duration `yaml:"timeout"`
 	FailureThreshold int      `yaml:"failure_threshold"`
 }
@@ -91,6 +101,7 @@ func defaults() Config {
 	return Config{
 		Ping: Ping{
 			Interval:         Duration(5 * time.Second),
+			AwayInterval:     Duration(30 * time.Second),
 			Timeout:          Duration(2 * time.Second),
 			FailureThreshold: 3,
 		},
@@ -175,6 +186,10 @@ func (c *Config) Validate() error {
 	if c.Ping.Timeout.D() >= c.Ping.Interval.D() {
 		return fmt.Errorf("ping.timeout (%s) must be less than ping.interval (%s)",
 			c.Ping.Timeout, c.Ping.Interval)
+	}
+	if c.Ping.AwayInterval != 0 && c.Ping.AwayInterval.D() < c.Ping.Interval.D() {
+		return fmt.Errorf("ping.away_interval (%s) must not be less than ping.interval (%s)",
+			c.Ping.AwayInterval, c.Ping.Interval)
 	}
 	if c.Ping.FailureThreshold < 1 {
 		return errors.New("ping.failure_threshold must be at least 1")
